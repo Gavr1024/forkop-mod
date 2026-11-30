@@ -13,6 +13,17 @@ export namespace ClashAPI {
     now?: string;
     all?: string[];
     transport?: string;
+    xrayNode?: boolean;
+    urlTestMembers?: Array<{
+      tag?: string;
+      name?: string;
+      type?: string;
+      link?: string;
+      delay?: number;
+      selected?: boolean;
+    }>;
+    urlTestUrl?: string;
+    urlTestInterval?: string;
   }
 
   export interface Proxies {
@@ -144,6 +155,8 @@ export namespace Forkop {
     displayName: string;
     selectedCode?: string;
     selectedName?: string;
+    profile?: boolean;
+    xray?: boolean;
     url?: string;
     interval?: string;
     tolerance?: string | number;

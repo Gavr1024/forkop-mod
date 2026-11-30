@@ -125,6 +125,9 @@ function add_tls_query(params, outbound, trojan_default_tls) {
         add_query(params, "security", "reality");
         add_query(params, "pbk", reality.public_key);
         add_query(params, "sid", reality.short_id);
+        let spider = as_string(reality.spider_x || reality.spiderX || "");
+        if (spider != "" && spider != "/")
+            add_query(params, "spx", spider);
     }
     else {
         add_query(params, "security", "tls");

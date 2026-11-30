@@ -2879,6 +2879,12 @@ msgstr "Показывать предварительные версии"
 msgid "Show metadata on dashboard"
 msgstr "Отображать метаданные в дашборде"
 
+msgid "Under their subscriptions"
+msgstr "Под своими подписками"
+
+msgid "Show each subscription's servers under its own information. Off keeps every server in one list."
+msgstr "Показывать серверы каждой подписки под её данными. Выключено — все серверы одним списком."
+
 msgid "Show only selected servers."
 msgstr "Показывать только выбранные серверы."
 

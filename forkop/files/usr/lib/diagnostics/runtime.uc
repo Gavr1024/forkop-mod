@@ -2284,15 +2284,8 @@ function clash_api(action, arg1, arg2, arg3) {
             module_success(SERVICE_UI_UC, [ "latency-progress-state", progress_path, count, total, failed, "" ]);
 
         let proxy_types = clash_proxy_type_map(base_url, auth);
-        let ordered_proxy_tags = [];
-        for (let proxy_tag in proxy_tags)
-            if (lc(as_string(proxy_types[proxy_tag])) != "urltest")
-                push(ordered_proxy_tags, proxy_tag);
-        for (let proxy_tag in proxy_tags)
-            if (lc(as_string(proxy_types[proxy_tag])) == "urltest")
-                push(ordered_proxy_tags, proxy_tag);
 
-        for (let proxy_tag in ordered_proxy_tags) {
+        for (let proxy_tag in proxy_tags) {
             if (!job_still_running(progress_path))
                 break;
             if (progress_path != "")

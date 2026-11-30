@@ -2832,9 +2832,9 @@ function reload_xray_after_subscription_update() {
     log_message("Reloading Xray to apply updated subscriptions", "info");
     let config_path = "/etc/xray/config.json";
     let before_config = file_md5(config_path);
-    if (!command_success_from_args([
+    if (command_status("FORKOP_XRAY_FORCE_GENERATE=1 " + command_from_args([
         "ucode", "-L", LIB_DIR, LIB_DIR + "/xray/runtime.uc", "init-config"
-    ])) {
+    ]) + " >/dev/null 2>&1") != 0) {
         log_message("Failed to rebuild Xray after subscription update", "error");
         return false;
     }
@@ -2878,6 +2878,8 @@ function subscription_update_common_locked(force, target_section, target_source_
         }
         if (failed > 0) {
             log_message("Subscription update finished with errors; keeping the last working cache", "info");
+            if (engine.is_xray_primary())
+                reload_xray_after_subscription_update();
             return false;
         }
         if (unchanged > 0)
@@ -2889,8 +2891,15 @@ function subscription_update_common_locked(force, target_section, target_source_
         return true;
     }
 
-    if (engine.is_xray_primary())
-        return reload_xray_after_subscription_update();
+    if (engine.is_xray_primary()) {
+        if (!reload_xray_after_subscription_update())
+            return false;
+        if (failed > 0) {
+            log_message("Subscription update applied changed rules, but some sources are still missing", "warn");
+            return false;
+        }
+        return true;
+    }
 
     log_message("Reloading sing-box to apply updated subscriptions", "info");
     if (!module_success([ LIB_DIR + "/server/service.uc", "prepare-all-defaults" ]))
@@ -2933,10 +2942,11 @@ function subscription_update_common_locked(force, target_section, target_source_
     if (!write_current_reload_state_clean())
         return false;
 
-    if (failed > 0)
+    if (failed > 0) {
         log_message("Subscription update applied for changed rules; failed rules kept their previous cache", "info");
-    else
-        log_message("Subscription update completed", "info");
+        return false;
+    }
+    log_message("Subscription update completed", "info");
     return true;
 }
 

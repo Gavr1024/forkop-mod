@@ -88,9 +88,6 @@ for (const key of [
 }
 
 for (const key of [
-  "include_urltest_groups",
-  "hide_urltest_group_outbounds",
-  "hide_detour_outbounds",
   "domain_resolver_enabled",
   "domain_resolver_dns_type",
   "domain_resolver_dns_server",
@@ -125,6 +122,20 @@ for (const name of [
 ]) {
   if (!extract(section, name).includes('bindSectionEngine(itemSection, "sing-box"')) {
     throw new Error(name + " must hide every field on Xray");
+  }
+}
+
+const subscription = extract(section, "addSubscriptionUrlItemOptions");
+for (const key of [
+  "include_urltest_groups",
+  "hide_urltest_group_outbounds",
+  "hide_detour_outbounds",
+]) {
+  if (!subscription.includes('"' + key + '"')) {
+    throw new Error(key + " must stay in subscription settings");
+  }
+  if (new RegExp('restrictSectionEngine\\(\\s*itemSection\\.option\\([\\s\\S]{0,180}"' + key + '"').test(subscription)) {
+    throw new Error(key + " must stay visible on both cores");
   }
 }
 

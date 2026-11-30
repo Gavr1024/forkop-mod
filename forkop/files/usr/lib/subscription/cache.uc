@@ -998,28 +998,37 @@ function append_user_agent_candidate(result, seen, candidate, default_user_agent
     push(result, candidate);
 }
 
-function write_user_agent_candidates(path, configured_user_agent, preferred_user_agent, default_user_agent) {
-    path = as_string(path);
+function user_agent_candidates(configured_user_agent, preferred_user_agent, default_user_agent, section) {
     configured_user_agent = as_string(configured_user_agent);
-    preferred_user_agent = as_string(preferred_user_agent);
-    default_user_agent = as_string(default_user_agent);
-
-    if (configured_user_agent != "") {
-        if (!write_file(path, configured_user_agent + "\n"))
-            exit(1);
-        return;
-    }
+    if (configured_user_agent != "")
+        return [ configured_user_agent ];
 
     let result = [];
     let seen = {};
-    let candidates = [ default_user_agent, preferred_user_agent ];
+    let candidates = [];
+    if (type(section) == "object" && connections.proxy_core(section) == "xray")
+        push(candidates, "Happ");
+    push(candidates, default_user_agent);
+    push(candidates, preferred_user_agent);
     for (let profile in auto_user_agent_profiles)
         push(candidates, profile);
 
-    for (let candidate in candidates)
-        append_user_agent_candidate(result, seen, candidate, default_user_agent);
+    for (let candidate in candidates) {
+        candidate = as_string(candidate);
+        if (user_agent_supported(candidate, default_user_agent) && !seen[candidate]) {
+            seen[candidate] = true;
+            push(result, candidate);
+        }
+    }
 
-    if (!write_file(path, length(result) > 0 ? join("\n", result) + "\n" : ""))
+    return result;
+}
+
+function write_user_agent_candidates(path, configured_user_agent, preferred_user_agent, default_user_agent, core) {
+    path = as_string(path);
+    let section = as_string(core) == "xray" ? { proxy_core: "xray" } : null;
+    let result = user_agent_candidates(configured_user_agent, preferred_user_agent, default_user_agent, section);
+    if (!write_file(path, join("\n", result) + "\n"))
         exit(1);
 }
 
@@ -1463,28 +1472,6 @@ function get_subscription_user_agent(custom_user_agent) {
     return "sing-box/" + (version != "" ? version : "unknown");
 }
 
-function user_agent_candidates(configured_user_agent, preferred_user_agent, default_user_agent) {
-    configured_user_agent = as_string(configured_user_agent);
-    if (configured_user_agent != "")
-        return [ configured_user_agent ];
-
-    let result = [];
-    let seen = {};
-    let candidates = [ default_user_agent, preferred_user_agent ];
-    for (let profile in auto_user_agent_profiles)
-        push(candidates, profile);
-
-    for (let candidate in candidates) {
-        candidate = as_string(candidate);
-        if (user_agent_supported(candidate, default_user_agent) && !seen[candidate]) {
-            seen[candidate] = true;
-            push(result, candidate);
-        }
-    }
-
-    return result;
-}
-
 function get_subscription_hwid(custom_hwid) {
     custom_hwid = as_string(custom_hwid);
     return custom_hwid != "" ? custom_hwid : generate_hwid();
@@ -1902,7 +1889,7 @@ function download_subscription_into_cache(section_name_value, subscription_url, 
 
     let attempt_index = 0;
     let received_invalid = false;
-    for (let effective_user_agent in user_agent_candidates(subscription_user_agent, cached_user_agent, default_user_agent)) {
+    for (let effective_user_agent in user_agent_candidates(subscription_user_agent, cached_user_agent, default_user_agent, find_section(sections, section_name_value))) {
         attempt_index++;
         unlink_path(raw_tmpfile);
         unlink_path(headers_tmpfile);
@@ -2232,7 +2219,9 @@ function subscription_update_section(section, force) {
     }
 
     let update_result = 2;
-    if (changed > 0)
+    if (failed > 0 && changed > 0)
+        update_result = 5;
+    else if (changed > 0)
         update_result = 0;
     else if (failed > 0)
         update_result = 1;
@@ -2244,6 +2233,10 @@ function subscription_update_section(section, force) {
     if (update_result == 0) {
         write_subscription_update_timestamp(section_name_value);
         log_message("Subscription update for rule '" + section_name_value + "' completed: " + update_count_summary(changed, unchanged, failed), "info");
+    }
+    else if (update_result == 5) {
+        write_subscription_update_timestamp(section_name_value);
+        log_message("Subscription update for rule '" + section_name_value + "' left some sources missing: " + update_count_summary(changed, unchanged, failed), "warn");
     }
     else if (update_result == 2) {
         write_subscription_update_timestamp(section_name_value);
@@ -2363,6 +2356,10 @@ function add_subscription_update_result(summary, result) {
         summary.unchanged++;
     else if (result == 4)
         summary.superseded++;
+    else if (result == 5) {
+        summary.updated++;
+        summary.failed++;
+    }
 }
 
 function print_subscription_update_summary(summary) {
@@ -2472,6 +2469,7 @@ function prepare_subscription_cache_section(state, section) {
     if (total > 0 && ready == 0) {
         if (section_has_non_subscription_connection_sources(section)) {
             log_message("All subscription sources for rule '" + section_name_value + "' are unavailable; starting with the other saved servers", "warn");
+            state.startup_retry_sections = append_word_once(state.startup_retry_sections, section_name_value);
         }
         else {
             log_message("No usable subscription cache for rule '" + section_name_value + "' and no other saved servers are configured; matching traffic will be blocked until the subscription is downloaded", "warn");
@@ -2479,7 +2477,8 @@ function prepare_subscription_cache_section(state, section) {
         }
     }
     else if (failed > 0) {
-        log_message("Skipping unavailable subscription source(s) for rule '" + section_name_value + "'; using available outbounds", "warn");
+        log_message("Subscription source(s) for rule '" + section_name_value + "' are not downloaded yet; they will be retried after startup", "warn");
+        state.startup_retry_sections = append_word_once(state.startup_retry_sections, section_name_value);
     }
 
     let metadata_count = length(array_or_empty(read_json(metadata_tmpfile)));
@@ -2512,6 +2511,7 @@ function prepare_subscription_caches(phase, already_prepared, no_refresh) {
         settings: uci_named_section("settings"),
         startup_blocked: false,
         startup_blocked_sections: "",
+        startup_retry_sections: "",
         unavailable_sources: "",
         no_refresh: as_string(no_refresh) == "1"
     };
@@ -2523,13 +2523,20 @@ function prepare_subscription_caches(phase, already_prepared, no_refresh) {
     if (state.startup_blocked)
         return 1;
 
-    if (state.startup_blocked_sections == "") {
+    let pending = state.startup_blocked_sections;
+    for (let name in whitespace_values(state.startup_retry_sections))
+        pending = append_word_once(pending, name);
+
+    if (pending == "") {
         print("\n");
         return 0;
     }
 
-    log_message("Subscription-only rule(s) have no downloaded servers yet; matching traffic will be blocked until the subscription is downloaded: " + state.startup_blocked_sections, "warn");
-    print(state.startup_blocked_sections, "\n");
+    if (state.startup_blocked_sections != "")
+        log_message("Subscription-only rule(s) have no downloaded servers yet; matching traffic will be blocked until the subscription is downloaded: " + state.startup_blocked_sections, "warn");
+    if (state.startup_retry_sections != "")
+        log_message("Missing subscription source(s) will be retried after startup: " + state.startup_retry_sections, "warn");
+    print(pending, "\n");
     return 0;
 }
 
@@ -2582,9 +2589,67 @@ function split_deferred_sections(deferred_sections) {
     return { direct, via_proxy };
 }
 
+function section_all_subscription_sources_cached(section) {
+    section = object_or_empty(section);
+    if (!section_has_subscription_urls(section))
+        return false;
+
+    let name = section_name(section);
+    let index = 0;
+    for (let entry in connections.subscription_urls(section)) {
+        index++;
+        let parsed = subscription_source_profile(section, entry);
+        if (type(parsed) != "object" || parsed.valid !== true)
+            return false;
+        let status = cached_source_status(source_id(name, index), parsed);
+        if (!status.usable || !status.current)
+            return false;
+    }
+    return index > 0;
+}
+
+function download_missing_sources_for_section(section, when_label) {
+    section = object_or_empty(section);
+    if (!section_is_subscription_proxy(section))
+        return;
+
+    let section_name_value = section_name(section);
+    let index = 0;
+    for (let entry in connections.subscription_urls(section)) {
+        index++;
+        let parsed = subscription_source_profile(section, entry);
+        if (type(parsed) != "object" || parsed.valid !== true) {
+            log_message("Invalid subscription source for rule '" + section_name_value + "' " + when_label + ": " + as_string(object_or_empty(parsed).error || "Invalid subscription source entry"), "error");
+            continue;
+        }
+
+        let source_section = source_id(section_name_value, index);
+        let status = cached_source_status(source_section, parsed);
+        if (status.usable && status.current)
+            continue;
+
+        log_message("Downloading missing subscription source '" + index + "' for rule '" + section_name_value + "' " + when_label, "info");
+        let metadata_output_path = temp_path(TMP_SUBSCRIPTION_FOLDER, source_section, "metadata-output");
+        let update_result = update_subscription_source(section_name_value, index, entry, "runtime", metadata_output_path);
+        if (update_result == 0 || update_result == 2) {
+            write_source_metadata(
+                FORKOP_SECTION_CACHE_DIR,
+                FORKOP_RUNTIME_CACHE_FORMAT,
+                section_name_value,
+                index,
+                source_section,
+                metadata_output_path,
+                FORKOP_SUBSCRIPTION_METADATA_DIR + "/" + section_name_value + ".json"
+            );
+        }
+        else
+            log_message("Missing subscription source '" + index + "' for rule '" + section_name_value + "' is still unavailable", "warn");
+        unlink_path(metadata_output_path);
+    }
+}
+
 function subscription_bootstrap_retry_result(deferred_sections) {
     let sections = uci_sections();
-    let default_user_agent = get_subscription_user_agent("");
     let result = {
         recovered: "",
         remaining: ""
@@ -2604,20 +2669,14 @@ function subscription_bootstrap_retry_result(deferred_sections) {
             log_message("Retrying deferred subscription rule '" + section + "' through the service proxy", "info");
         else
             log_message("Retrying deferred subscription rule '" + section + "' directly", "info");
-        let update_result = subscription_update_section(value, true);
-        if (update_result == 0 || update_result == 2) {
-            result.recovered = append_word_once(result.recovered, section);
-            continue;
-        }
-
-        if (section_current_usable_cache_by_name(sections, section, default_user_agent)) {
-            log_message("Deferred subscription rule '" + section + "' has a usable cache after retry despite partial update errors", "warn");
+        download_missing_sources_for_section(value, "after startup");
+        if (section_all_subscription_sources_cached(value)) {
             result.recovered = append_word_once(result.recovered, section);
             continue;
         }
 
         result.remaining = append_word_once(result.remaining, section);
-        log_message("Deferred subscription rule '" + section + "' is still unavailable; matching traffic stays blocked", "warn");
+        log_message("Deferred subscription rule '" + section + "' is still missing a subscription source", "warn");
     }
 
     direct_download_bypass = previous_bypass;
@@ -2704,7 +2763,7 @@ function finish_bootstrap_retry(summary) {
         trigger_subscription_recovery_reload(false);
     }
     if (summary.remaining != "") {
-        log_message("Some subscription rule(s) are still blocked for this startup: " + summary.remaining, "warn");
+        log_message("Some subscription source(s) are still missing and will be retried: " + summary.remaining, "warn");
         start_deferred_subscription_bootstrap_retry_worker(summary.remaining);
     }
 }
@@ -2747,8 +2806,9 @@ function run_deferred_subscription_bootstrap(deferred_sections) {
 
 function deferred_subscription_bootstrap_retry_worker(remaining_sections) {
     remaining_sections = trim(as_string(remaining_sections));
+    let attempts_left = 3;
 
-    while (remaining_sections != "") {
+    while (remaining_sections != "" && attempts_left > 0) {
         system("sleep 30");
         let split = split_deferred_sections(remaining_sections);
         let proxy_ready = download_section_proxy_ready();
@@ -2771,6 +2831,7 @@ function deferred_subscription_bootstrap_retry_worker(remaining_sections) {
             continue;
         }
 
+        attempts_left--;
         let result = subscription_bootstrap_retry_result(batch);
         state_ucode_status([ "release-runtime-dir-lock", FORKOP_SUBSCRIPTION_UPDATE_LOCK_DIR ]);
 
@@ -2787,6 +2848,9 @@ function deferred_subscription_bootstrap_retry_worker(remaining_sections) {
         for (let name in whitespace_values(result.remaining))
             remaining_sections = append_word_once(remaining_sections, name);
     }
+
+    if (remaining_sections != "" && attempts_left == 0)
+        log_message("Stopped subscription bootstrap retry after 4 attempts; still missing: " + remaining_sections, "warn");
 
     unlink_path(FORKOP_SUBSCRIPTION_BOOTSTRAP_RETRY_PID_FILE);
 }
@@ -2876,7 +2940,7 @@ else if (mode == "user-agent-matches-config") {
     exit(user_agent_matches_config(ARGV[1], ARGV[2], ARGV[3]) ? 0 : 1);
 }
 else if (mode == "write-user-agent-candidates") {
-    write_user_agent_candidates(ARGV[1], ARGV[2], ARGV[3], ARGV[4]);
+    write_user_agent_candidates(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]);
 }
 else if (mode == "source-id") {
     print(source_id(ARGV[1], int(ARGV[2] || 0)), "\n");

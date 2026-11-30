@@ -10,6 +10,8 @@ const UI_ACTION_TRANSIENT_RPC_GRACE_MS = 30000;
 const SERVICE_ACTION_TIMEOUT_MS = 2 * 60 * 1000;
 const SERVICE_ACTION_POLL_INTERVAL_MS = 1000;
 const LATENCY_TEST_TIMEOUT_MS = 30 * 1000;
+const LATENCY_LIST_PROBE_MS = 5 * 1000;
+const LATENCY_LIST_WAIT_MARGIN_MS = 15 * 1000;
 const LATENCY_TEST_POLL_INTERVAL_MS = 1000;
 const COMPONENT_ACTION_RPC_TIMEOUT_MS = 15000;
 const COMPONENT_ACTION_POLL_INTERVAL_MS = 1500;
@@ -541,12 +543,17 @@ export const ForkopShellMethods = {
       data: parsedResponse,
     } as Forkop.MethodSuccessResponse<Forkop.LatencyActionState>;
   },
-  waitLatencyTestJob: async (jobId: string, startedAt = Date.now()) => {
+  waitLatencyTestJob: async (
+    jobId: string,
+    startedAt = Date.now(),
+    timeoutMs = LATENCY_TEST_TIMEOUT_MS,
+  ) => {
     const transientRpc = createTransientRpcGraceTracker(
       UI_ACTION_TRANSIENT_RPC_GRACE_MS,
     );
+    const waitMs = Math.max(LATENCY_TEST_TIMEOUT_MS, Number(timeoutMs) || 0);
 
-    while (Date.now() - startedAt < LATENCY_TEST_TIMEOUT_MS) {
+    while (Date.now() - startedAt < waitMs) {
       await sleep(LATENCY_TEST_POLL_INTERVAL_MS);
 
       const response = await ForkopShellMethods.latencyTestStatus(jobId);

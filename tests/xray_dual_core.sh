@@ -73,6 +73,8 @@ require_contains "$FORKOP_LIB/xray/outbound.uc" 'function normalize_hysteria_nat
   "native Xray JSON with protocol hysteria2 must be rewritten for 26.x"
 require_contains "$FORKOP_LIB/subscription/parser.uc" 'tls.reality.spider_x' \
   "VLESS Reality share-links must keep the spx/spiderX parameter"
+require_contains "$GENERATOR_UC" 'function omit_singbox_reality_spider' \
+  "sing-box must drop Reality spider_x; that field is Xray-only and fails sing-box check"
 require_contains "$FORKOP_LIB/subscription/parser.uc" 'xtls-rprx-vision-udp443' \
   "VLESS share-links with vision-udp443 flow must parse"
 require_contains "$FORKOP_LIB/subscription/parser.uc" 'transport == "raw"' \
@@ -470,5 +472,282 @@ require_contains "$MAIN_JS" 'Not used' \
   "compiled LuCI main.js must label unused sing-box as Not used"
 require_contains "$MAIN_JS" 'node.delay' \
   "compiled LuCI main.js must merge Xray SOCKS delays onto dashboard cards"
+
+require_contains "$FORKOP_LIB/subscription/parser.uc" 'reality.spiderX, reality.spider_x' \
+  "native Xray JSON must keep realitySettings.spiderX for the Xray core"
+require_contains "$FORKOP_LIB/subscription/share_link.uc" 'add_query(params, "spx", spider)' \
+  "rebuilt Reality share-links must include a non-default spx path"
+
+spider_roundtrip="$(mktemp -d)"
+trap 'rm -rf "$spider_roundtrip"' EXIT
+cat >"$spider_roundtrip/xray.json" <<'JSON'
+[
+  {
+    "outbounds": [{
+      "protocol": "vless",
+      "tag": "custom",
+      "settings": {
+        "vnext": [{
+          "address": "example.com",
+          "port": 443,
+          "users": [{ "id": "11111111-1111-1111-1111-111111111111", "encryption": "none" }]
+        }]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": { "publicKey": "PUB", "shortId": "ab", "spiderX": "/crawl/path" }
+      }
+    }]
+  },
+  {
+    "outbounds": [{
+      "protocol": "vless",
+      "tag": "slash",
+      "settings": {
+        "vnext": [{
+          "address": "example.com",
+          "port": 443,
+          "users": [{ "id": "22222222-2222-2222-2222-222222222222", "encryption": "none" }]
+        }]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": { "publicKey": "PUB", "shortId": "ab", "spiderX": "/" }
+      }
+    }]
+  },
+  {
+    "outbounds": [{
+      "protocol": "vless",
+      "tag": "snake",
+      "settings": {
+        "vnext": [{
+          "address": "example.com",
+          "port": 443,
+          "users": [{ "id": "33333333-3333-3333-3333-333333333333", "encryption": "none" }]
+        }]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": { "publicKey": "PUB", "shortId": "cd", "spider_x": "/snake" }
+      }
+    }]
+  }
+]
+JSON
+ucode "$FORKOP_LIB/subscription/parser.uc" normalize-content "$spider_roundtrip/xray.json" "$spider_roundtrip/out.json" \
+  || fail "native Xray JSON with spiderX failed to normalize"
+ucode -L "$FORKOP_LIB" -e '
+  let fs = require("fs");
+  let share = require("subscription.share_link");
+  let doc = json(fs.readfile(ARGV[0]));
+  let by_tag = {};
+  for (let outbound in doc.outbounds)
+    by_tag[outbound.tag] = outbound;
+  let custom = by_tag.custom.tls.reality.spider_x;
+  if (custom != "/crawl/path") {
+    warn("custom spiderX was not kept, got " + custom + "\n");
+    exit(1);
+  }
+  if (by_tag.slash.tls.reality.spider_x != null) {
+    warn("default spiderX / must not be stored\n");
+    exit(1);
+  }
+  if (by_tag.snake.tls.reality.spider_x != "/snake") {
+    warn("snake_case spider_x was not kept\n");
+    exit(1);
+  }
+  let base = {
+    type: "vless",
+    tag: "node",
+    server: "example.com",
+    server_port: 443,
+    uuid: "11111111-1111-1111-1111-111111111111",
+    tls: {
+      enabled: true,
+      server_name: "www.microsoft.com",
+      utls: { enabled: true, fingerprint: "chrome" },
+      reality: { enabled: true, public_key: "PUB", short_id: "ab", spider_x: "/crawl/path" }
+    }
+  };
+  let link = share.serialize_outbound_link(base);
+  if (index(link, "spx=%2Fcrawl%2Fpath") < 0) {
+    warn("rebuilt link dropped spx: " + link + "\n");
+    exit(1);
+  }
+  fs.writefile(ARGV[1], link);
+  base.tls.reality.spider_x = "/";
+  let slash_link = share.serialize_outbound_link(base);
+  if (index(slash_link, "spx=") >= 0) {
+    warn("default / must not be written as spx: " + slash_link + "\n");
+    exit(1);
+  }
+  delete base.tls.reality.spider_x;
+  base.tls.reality.spiderX = "/other";
+  let camel = share.serialize_outbound_link(base);
+  if (index(camel, "spx=%2Fother") < 0) {
+    warn("reality.spiderX was not written to spx: " + camel + "\n");
+    exit(1);
+  }
+' "$spider_roundtrip/out.json" "$spider_roundtrip/link.txt" || fail "Reality spiderX round-trip failed"
+ucode "$FORKOP_LIB/subscription/parser.uc" share-link-outbound "$(cat "$spider_roundtrip/link.txt")" node \
+  >"$spider_roundtrip/parsed.json" || fail "rebuilt Reality link failed to parse"
+grep -Fq '"spider_x": "/crawl/path"' "$spider_roundtrip/parsed.json" \
+  || fail "rebuilt spx did not parse back to spider_x"
+
+cat >"$spider_roundtrip/flat.json" <<'JSON'
+{
+  "outbounds": [{
+    "protocol": "vless",
+    "tag": "flat",
+    "settings": {
+      "address": "flat.example",
+      "port": "443",
+      "id": "44444444-4444-4444-4444-444444444444",
+      "flow": "xtls-rprx-vision",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "reality",
+      "realitySettings": { "publicKey": "PUB", "shortId": "ab", "spiderX": "/flat" }
+    }
+  }]
+}
+JSON
+ucode "$FORKOP_LIB/subscription/parser.uc" normalize-content "$spider_roundtrip/flat.json" "$spider_roundtrip/flat-out.json" \
+  || fail "Xray 26 flat VLESS failed to normalize"
+grep -Fq '"server": "flat.example"' "$spider_roundtrip/flat-out.json" \
+  || fail "Xray 26 flat VLESS did not keep the address"
+grep -Fq '"uuid": "44444444-4444-4444-4444-444444444444"' "$spider_roundtrip/flat-out.json" \
+  || fail "Xray 26 flat VLESS did not keep the id"
+grep -Fq '"flow": "xtls-rprx-vision"' "$spider_roundtrip/flat-out.json" \
+  || fail "Xray 26 flat VLESS did not keep the flow"
+grep -Fq '"spider_x": "/flat"' "$spider_roundtrip/flat-out.json" \
+  || fail "Xray 26 flat VLESS did not keep spiderX"
+grep -Fq '"protocol"' "$spider_roundtrip/flat-out.json" \
+  && fail "Xray 26 flat VLESS was stored raw"
+
+cat >"$spider_roundtrip/raw.json" <<'JSON'
+{
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "good",
+      "server": "good.example",
+      "server_port": 443,
+      "uuid": "55555555-5555-5555-5555-555555555555"
+    },
+    {
+      "protocol": "freedom",
+      "tag": "direct",
+      "settings": {}
+    }
+  ]
+}
+JSON
+ucode "$FORKOP_LIB/subscription/parser.uc" normalize-content "$spider_roundtrip/raw.json" "$spider_roundtrip/raw-out.json" \
+  || fail "unconverted Xray JSON must fall through when nothing was parsed"
+grep -Fq '"server": "good.example"' "$spider_roundtrip/raw-out.json" \
+  || fail "sing-box node was dropped from a mixed Xray JSON file"
+grep -Fq '"protocol": "freedom"' "$spider_roundtrip/raw-out.json" \
+  || fail "unconverted Xray object was not kept"
+
+ucode "$FORKOP_LIB/subscription/parser.uc" share-link-outbound \
+  'vless://11111111-1111-1111-1111-111111111111@ex.com:443?security=tls&type=splithttp&path=%2Fxh&mode=stream-up&extra=%7B%22xPaddingBytes%22%3A%22200-300%22%2C%22noGRPCHeader%22%3Atrue%7D#split' \
+  split >"$spider_roundtrip/split.json" \
+  || fail "splithttp share link failed to parse"
+grep -Fq '"type": "xhttp"' "$spider_roundtrip/split.json" \
+  || fail "splithttp share link was not treated as xhttp"
+grep -Fq '"path": "/xh"' "$spider_roundtrip/split.json" \
+  || fail "splithttp share link dropped the path"
+grep -Fq '"mode": "stream-up"' "$spider_roundtrip/split.json" \
+  || fail "splithttp share link dropped the mode"
+grep -Fq '"x_padding_bytes": "200-300"' "$spider_roundtrip/split.json" \
+  || fail "splithttp share link dropped extra xPaddingBytes"
+grep -Fq '"no_grpc_header": true' "$spider_roundtrip/split.json" \
+  || fail "splithttp share link dropped extra noGRPCHeader"
+grep -Fq '"h2"' "$spider_roundtrip/split.json" \
+  || fail "splithttp share link did not get the xhttp ALPN"
+
+cat >"$spider_roundtrip/splithttp.json" <<'JSON'
+{
+  "outbounds": [{
+    "protocol": "vless",
+    "tag": "split-json",
+    "settings": {
+      "address": "ex.com",
+      "port": 443,
+      "id": "11111111-1111-1111-1111-111111111111"
+    },
+    "streamSettings": {
+      "network": "splithttp",
+      "security": "tls",
+      "tlsSettings": { "serverName": "a.com" },
+      "splithttpSettings": {
+        "path": "/xh",
+        "host": "h.example",
+        "mode": "packet-up",
+        "extra": { "xPaddingBytes": "200-300", "noGRPCHeader": true }
+      }
+    }
+  }]
+}
+JSON
+ucode "$FORKOP_LIB/subscription/parser.uc" normalize-content "$spider_roundtrip/splithttp.json" "$spider_roundtrip/splithttp-out.json" \
+  || fail "native splithttp JSON failed to normalize"
+grep -Fq '"type": "xhttp"' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native splithttp was not treated as xhttp"
+grep -Fq '"path": "/xh"' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native splithttp dropped the path"
+grep -Fq '"mode": "packet-up"' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native splithttp dropped the mode"
+grep -Fq '"host": "h.example"' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native splithttp dropped the host"
+grep -Fq '"x_padding_bytes": "200-300"' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native XHTTP extra xPaddingBytes was replaced by the default"
+grep -Fq '"no_grpc_header": true' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native XHTTP extra noGRPCHeader was replaced by the default"
+
+mkdir -p "$spider_roundtrip/bin"
+cat >"$spider_roundtrip/bin/sing-box" <<'EOF'
+#!/bin/sh
+echo "sing-box version 1.12.25"
+exit 0
+EOF
+chmod +x "$spider_roundtrip/bin/sing-box"
+cat >"$spider_roundtrip/manual.json" <<'JSON'
+{
+  "settings": { ".name": "settings", ".type": "settings", "dns_server": "1.1.1.1" },
+  "section": [
+    {
+      ".name": "manual_split",
+      ".type": "section",
+      "enabled": "1",
+      "action": "connection",
+      "selector_proxy_links": [
+        "vless://11111111-1111-1111-1111-111111111111@ex.com:443?encryption=none&security=tls&sni=ex.com&type=splithttp&path=%2Fxh&mode=stream-up&extra=%7B%22xPaddingBytes%22%3A%22200-300%22%2C%22noGRPCHeader%22%3Atrue%7D#manual"
+      ]
+    }
+  ]
+}
+JSON
+PATH="$spider_roundtrip/bin:$PATH" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/singbox/generator.uc" generate-config-fixture \
+    "$spider_roundtrip/manual.json" "$spider_roundtrip/manual-out.json" "127.0.0.1" "0" "1" \
+  || fail "manual sing-box splithttp link failed to generate"
+grep -Fq '"type": "xhttp"' "$spider_roundtrip/manual-out.json" \
+  || fail "manual sing-box splithttp link was not emitted as xhttp"
+grep -Fq '"path": "/xh"' "$spider_roundtrip/manual-out.json" \
+  || fail "manual sing-box splithttp link dropped the path"
+grep -Fq '"mode": "stream-up"' "$spider_roundtrip/manual-out.json" \
+  || fail "manual sing-box splithttp link dropped the mode"
+grep -Fq '"x_padding_bytes": "200-300"' "$spider_roundtrip/manual-out.json" \
+  || fail "manual sing-box link ignored extra xPaddingBytes"
+grep -Fq '"no_grpc_header": true' "$spider_roundtrip/manual-out.json" \
+  || fail "manual sing-box link ignored extra noGRPCHeader"
 
 printf 'xray dual-core checks passed\n'

@@ -509,42 +509,56 @@ function subscription_copy_link(outbound) {
     return subscription_share_link.is_copyable_link(link) ? link : "";
 }
 
-function add_subscriptions(config, taken, section, tags, display_names, share_links, exclude_keys) {
-    let section_name = as_string(section[".name"]);
-    let urls = connections.subscription_urls(section);
-    for (let i = 0; i < length(urls); i++) {
-        let source_section = runtime_subscription.source_id(section_name, i + 1);
-        if (!runtime_subscription.source_cache_is_current(
-            source_section,
-            urls[i],
-            connections.subscription_user_agent(section, urls[i]),
-            connections.subscription_hwid(section, urls[i])
-        ))
-            continue;
+function subscription_flag(value) {
+    return value === true || value == 1 || value == "1" || value == "true" || value == "yes";
+}
 
-        let outbounds = runtime_subscription.read_source_outbounds(source_section);
-        let node_prefix = trim(as_string(connections.subscription_node_prefix(section, urls[i])));
-        for (let outbound in outbounds) {
-            if (!is_leaf_ir(outbound))
-                continue;
-            let display = as_string(outbound.remark || outbound.tag || "server");
-            if (node_prefix != "")
-                display = node_prefix + " " + display;
-            if (connections.subscription_name_excluded(section, display))
-                continue;
-            let tag = add_converted(config, taken, outbound, display, display_names, display, section_mux_spec(section));
-            if (tag != "") {
-                push(tags, tag);
-                if (type(share_links) == "object") {
-                    let link = subscription_copy_link(outbound);
-                    if (link != "")
-                        share_links[tag] = link;
-                }
-                if (type(exclude_keys) == "object")
-                    exclude_keys[tag] = "sub:" + display;
+function subscription_urltest_group(outbound) {
+    return type(outbound) == "object" && as_string(outbound.type || "") == "urltest" && subscription_flag(outbound.__forkop_allow_group);
+}
+
+function subscription_visibility(outbounds) {
+    let urltest = {};
+    let detour = {};
+    for (let outbound in array_or_empty(outbounds)) {
+        if (type(outbound) != "object")
+            continue;
+        if (subscription_urltest_group(outbound)) {
+            for (let tag_name in array_or_empty(outbound.outbounds)) {
+                tag_name = as_string(tag_name);
+                if (tag_name != "")
+                    urltest[tag_name] = true;
             }
         }
+        let via = as_string(outbound.detour || "");
+        if (via != "")
+            detour[via] = true;
     }
+    return { urltest: urltest, detour: detour };
+}
+
+function subscription_leaf_hidden(outbound, refs, hide_urltest, hide_detour) {
+    outbound = object_or_empty(outbound);
+    refs = object_or_empty(refs);
+    let tag_name = as_string(outbound.tag || "");
+    let urltest = object_or_empty(refs.urltest);
+    let detour = object_or_empty(refs.detour);
+    let by_urltest = tag_name != "" && urltest[tag_name];
+    let by_detour = tag_name != "" && detour[tag_name];
+    if (by_urltest && hide_urltest)
+        return true;
+    if (by_detour && hide_detour)
+        return true;
+    return subscription_flag(outbound.__forkop_hidden) && !by_urltest && !by_detour;
+}
+
+function fp_member_base(display, seq) {
+    let label = replace(as_string(display), /[^0-9A-Za-z_-]+/g, "_");
+    if (label == "")
+        label = "node";
+    if (length(label) > 48)
+        label = substr(label, 0, 48);
+    return "_fp." + seq + "." + label;
 }
 
 function section_uses_urltest(section) {
@@ -616,7 +630,7 @@ function outbound_by_tag(config, tag) {
 function is_chainable_leaf(outbound) {
     outbound = object_or_empty(outbound);
     let proto = lc(as_string(outbound.protocol || ""));
-    if (proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns")
+    if (proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback")
         return false;
     return true;
 }
@@ -842,6 +856,9 @@ function ensure_observatory(config, section, tags) {
         tag = as_string(tag);
         if (tag == "" || seen[tag])
             continue;
+        let outbound = outbound_by_tag(config, tag);
+        if (lc(as_string(object_or_empty(outbound).protocol || "")) == "loopback")
+            continue;
         seen[tag] = true;
         push(config.observatory.subjectSelector, tag);
     }
@@ -932,6 +949,156 @@ function ensure_balancer_loopback(config, target_section) {
     return loopback;
 }
 
+function add_subscription_profile_group(config, taken, section, display, members) {
+    if (type(config.routing) != "object")
+        config.routing = { rules: [], balancers: [] };
+    if (type(config.routing.balancers) != "array")
+        config.routing.balancers = [];
+    if (type(config.routing.rules) != "array")
+        config.routing.rules = [];
+
+    let tag = unique_tag(display, taken);
+    taken[tag] = true;
+    let balancer = unique_tag("_bg_" + tag, taken);
+    taken[balancer] = true;
+    push(config.routing.balancers, {
+        tag: balancer,
+        selector: members,
+        strategy: { type: "leastPing" },
+        fallbackTag: members[0]
+    });
+    push(config.outbounds, {
+        tag: tag,
+        protocol: "loopback",
+        settings: { inboundTag: tag }
+    });
+    prepend_routing_rule(config, {
+        type: "field",
+        inboundTag: [ tag ],
+        balancerTag: balancer
+    });
+    ensure_observatory(config, section, members);
+    return { tag: tag, balancer: balancer };
+}
+
+function add_subscriptions(config, taken, section, tags, display_names, share_links, exclude_keys, member_tags, with_groups, group_details) {
+    let section_name = as_string(section[".name"]);
+    let urls = connections.subscription_urls(section);
+    let fp_seq = 0;
+    for (let i = 0; i < length(urls); i++) {
+        let source_section = runtime_subscription.source_id(section_name, i + 1);
+        if (!runtime_subscription.source_cache_is_current(
+            source_section,
+            urls[i],
+            connections.subscription_user_agent(section, urls[i]),
+            connections.subscription_hwid(section, urls[i])
+        ))
+            continue;
+
+        let outbounds = runtime_subscription.read_source_outbounds(source_section);
+        let node_prefix = trim(as_string(connections.subscription_node_prefix(section, urls[i])));
+        let include_groups = with_groups !== false && connections.subscription_include_urltest_groups(section, urls[i]);
+        let hide_members = connections.subscription_hide_urltest_group_outbounds(section, urls[i]);
+        let hide_detour = connections.subscription_hide_detour_outbounds(section, urls[i]);
+        if (!include_groups)
+            hide_members = false;
+        let refs = subscription_visibility(outbounds);
+        let urltest_refs = object_or_empty(refs.urltest);
+        let ir_tag = {};
+        let prepared = {};
+        let prepared_by_tag = {};
+        for (let index = 0; index < length(outbounds); index++) {
+            let outbound = outbounds[index];
+            if (!is_leaf_ir(outbound))
+                continue;
+            let display = as_string(outbound.remark || outbound.tag || "server");
+            if (node_prefix != "")
+                display = node_prefix + " " + display;
+            if (connections.subscription_name_excluded(section, display))
+                continue;
+            let source_tag = as_string(outbound.tag || "");
+            let in_group = include_groups && source_tag != "" && urltest_refs[source_tag] == true;
+            let hidden = subscription_leaf_hidden(outbound, refs, hide_members, hide_detour);
+            let tag_base = display;
+            if (in_group) {
+                fp_seq++;
+                tag_base = fp_member_base(display, fp_seq);
+            }
+            let tag = add_converted(config, taken, outbound, tag_base, display_names, display, section_mux_spec(section));
+            if (tag == "")
+                continue;
+            ir_tag[source_tag] = tag;
+            if (in_group && type(member_tags) == "array")
+                push(member_tags, tag);
+            prepared[as_string(index)] = {
+                tag: tag,
+                display: display,
+                hidden: hidden,
+                link: subscription_copy_link(outbound)
+            };
+            prepared_by_tag[tag] = prepared[as_string(index)];
+        }
+
+        for (let index = 0; index < length(outbounds); index++) {
+            let outbound = outbounds[index];
+            let prepared_leaf = prepared[as_string(index)];
+            if (type(prepared_leaf) == "object") {
+                if (prepared_leaf.hidden)
+                    continue;
+                push(tags, prepared_leaf.tag);
+                if (type(share_links) == "object" && as_string(prepared_leaf.link) != "")
+                    share_links[prepared_leaf.tag] = prepared_leaf.link;
+                if (type(exclude_keys) == "object")
+                    exclude_keys[prepared_leaf.tag] = "sub:" + prepared_leaf.display;
+                continue;
+            }
+            if (!include_groups || !subscription_urltest_group(outbound))
+                continue;
+            let display = as_string(outbound.remark || outbound.tag || "urltest");
+            if (node_prefix != "")
+                display = node_prefix + " " + display;
+            if (connections.subscription_name_excluded(section, display))
+                continue;
+            let members = [];
+            let member_rows = [];
+            let seen_member = {};
+            for (let child in array_or_empty(outbound.outbounds)) {
+                let mapped = as_string(ir_tag[as_string(child)] || "");
+                if (mapped == "" || seen_member[mapped])
+                    continue;
+                seen_member[mapped] = true;
+                push(members, mapped);
+                let info = object_or_empty(prepared_by_tag[mapped]);
+                let converted = outbound_by_tag(config, mapped);
+                push(member_rows, {
+                    tag: mapped,
+                    name: as_string(info.display || mapped),
+                    type: lc(as_string(object_or_empty(converted).protocol || "")),
+                    link: as_string(info.link || "")
+                });
+            }
+            if (length(members) == 0)
+                continue;
+            let created = add_subscription_profile_group(config, taken, section, display, members);
+            let tag = as_string(type(created) == "object" ? created.tag : created);
+            if (tag == "")
+                continue;
+            push(tags, tag);
+            if (type(display_names) == "object")
+                display_names[tag] = display;
+            if (type(exclude_keys) == "object")
+                exclude_keys[tag] = "sub:" + display;
+            if (type(group_details) == "object" && group_details != null)
+                group_details[tag] = {
+                    members: member_rows,
+                    url: xray_probe_url(section),
+                    interval: xray_probe_interval(section),
+                    balancer: as_string(type(created) == "object" ? created.balancer : "")
+                };
+        }
+    }
+}
+
 function apply_balancer_fallbacks(config, nodes_map, requests) {
     requests = array_or_empty(requests);
     for (let item in requests) {
@@ -993,6 +1160,124 @@ function node_stream_mask(stream) {
             return kind;
     }
     return "";
+}
+
+function outbound_connection_profile(outbound) {
+    outbound = object_or_empty(outbound);
+    let protocol = lc(as_string(outbound.protocol || ""));
+    if (protocol == "" || protocol == "loopback" || protocol == "blackhole" || protocol == "freedom" || protocol == "dns")
+        return null;
+    let stream = object_or_empty(outbound.streamSettings);
+    let network = lc(as_string(stream.network || ""));
+    if (network == "" || network == "raw")
+        network = "tcp";
+    if (network == "hysteria")
+        network = "quic";
+    return {
+        protocol: protocol,
+        network: network,
+        security: node_stream_security(stream),
+        mask: node_stream_mask(stream)
+    };
+}
+
+function common_member_profile(config, member_tags) {
+    let protocol = "";
+    let network = "";
+    let security = "";
+    let mask = "";
+    let mask_same = true;
+    let count = 0;
+    for (let tag in array_or_empty(member_tags)) {
+        tag = as_string(tag);
+        if (tag == "")
+            return null;
+        let fingerprint = outbound_connection_profile(outbound_by_tag(config, tag));
+        if (fingerprint == null)
+            return null;
+        if (count == 0) {
+            protocol = fingerprint.protocol;
+            network = fingerprint.network;
+            security = fingerprint.security;
+            mask = fingerprint.mask;
+        }
+        else if (protocol != fingerprint.protocol || network != fingerprint.network || security != fingerprint.security)
+            return null;
+        else if (mask != fingerprint.mask)
+            mask_same = false;
+        count++;
+    }
+    if (count == 0)
+        return null;
+    return {
+        protocol: protocol,
+        network: network,
+        security: security,
+        mask: mask_same ? mask : ""
+    };
+}
+
+function loopback_member_profile(config, tag) {
+    tag = as_string(tag);
+    let balancer_tag = "";
+    for (let rule in array_or_empty(object_or_empty(config.routing).rules)) {
+        rule = object_or_empty(rule);
+        let matched = false;
+        for (let inbound in array_or_empty(rule.inboundTag))
+            if (as_string(inbound) == tag)
+                matched = true;
+        if (matched && as_string(rule.balancerTag || "") != "")
+            balancer_tag = as_string(rule.balancerTag);
+    }
+    if (balancer_tag == "")
+        return null;
+    for (let balancer in array_or_empty(object_or_empty(config.routing).balancers)) {
+        balancer = object_or_empty(balancer);
+        if (as_string(balancer.tag || "") != balancer_tag)
+            continue;
+        return common_member_profile(config, balancer.selector);
+    }
+    return null;
+}
+
+function apply_urltest_node_fields(node, group_details, tag) {
+    let details = object_or_empty(object_or_empty(group_details)[as_string(tag)]);
+    let members = array_or_empty(details.members);
+    if (length(members) == 0)
+        return node;
+    node.urlTestMembers = members;
+    node.urlTestUrl = as_string(details.url || "");
+    node.urlTestInterval = as_string(details.interval || "");
+    node.urlTestBalancer = as_string(details.balancer || "");
+    return node;
+}
+
+function ensure_member_probe_ports(config, section_name, section_nodes, node_seq) {
+    let have = {};
+    for (let node in section_nodes)
+        have[as_string(object_or_empty(node).tag || "")] = true;
+    let next_index = length(section_nodes);
+    for (let node in section_nodes) {
+        for (let member in array_or_empty(object_or_empty(node).urlTestMembers)) {
+            member = object_or_empty(member);
+            let tag = as_string(member.tag || "");
+            if (tag == "" || have[tag])
+                continue;
+            have[tag] = true;
+            next_index++;
+            let node_port = int(node_seq.next || xray_constants.XRAY_NODE_PORT_BASE);
+            if (node_port < xray_constants.XRAY_NODE_PORT_BASE)
+                node_port = xray_constants.XRAY_NODE_PORT_BASE;
+            node_seq.next = node_port + 1;
+            push(config.inbounds, socks_inbound(xray_constants.node_inbound_tag(section_name, next_index), node_port));
+            push(config.routing.rules, {
+                type: "field",
+                inboundTag: [ xray_constants.node_inbound_tag(section_name, next_index) ],
+                outboundTag: tag
+            });
+            member.port = node_port;
+        }
+    }
 }
 
 function section_speed_hash(section) {
@@ -1085,17 +1370,24 @@ function add_section(config, taken, section, ports, index, xray_sections, connec
     add_manual_links(config, taken, section, tags, display_names, exclude_keys, manual_links);
     let subscription_links = {};
     let subscription_from = length(tags);
-    add_subscriptions(config, taken, section, tags, display_names, subscription_links, exclude_keys);
+    let profile_members = [];
+    let group_details = {};
+    add_subscriptions(config, taken, section, tags, display_names, subscription_links, exclude_keys, profile_members, true, group_details);
     let subscription_tags = {};
     for (let i = subscription_from; i < length(tags); i++)
         subscription_tags[as_string(tags[i])] = true;
     add_json_outbounds(config, taken, section, tags, display_names, exclude_keys);
     add_xdrive_outbounds(config, taken, section, tags, display_names, exclude_keys);
     add_interfaces(config, taken, section, tags, display_names, exclude_keys);
-    apply_section_detour(config, taken, section, tags, xray_sections, connection_sections, cascade, deferred);
+    let dial_tags = [];
+    for (let tag in tags)
+        push(dial_tags, tag);
+    for (let tag in profile_members)
+        push(dial_tags, tag);
+    apply_section_detour(config, taken, section, dial_tags, xray_sections, connection_sections, cascade, deferred);
     let mask = section_finalmask_spec(section);
     if (mask != null) {
-        for (let tag in tags)
+        for (let tag in dial_tags)
             xray_outbound.apply_tcp_finalmask(outbound_by_tag(config, tag), mask);
     }
 
@@ -1190,22 +1482,34 @@ function add_section(config, taken, section, ports, index, xray_sections, connec
         let node_name = trim(as_string(display_names[tag] || ""));
         if (node_name == "")
             node_name = iface_name != "" ? iface_name : tag;
+        let node_protocol = as_string(object_or_empty(outbound).protocol || "");
+        if (lc(node_protocol) == "loopback") {
+            node_protocol = "URLTest";
+            network = "";
+        }
+        let group_profile = lc(node_protocol) == "urltest" ? loopback_member_profile(config, tag) : null;
         push(section_nodes, {
             tag: tag,
             port: node_port,
             name: node_name,
             kind: kind,
-            protocol: as_string(object_or_empty(outbound).protocol || ""),
+            protocol: node_protocol,
             network: network,
             security: node_stream_security(stream),
             mask: node_stream_mask(stream),
+            groupProtocol: group_profile != null ? group_profile.protocol : "",
+            groupNetwork: group_profile != null ? group_profile.network : "",
+            groupSecurity: group_profile != null ? group_profile.security : "",
+            groupMask: group_profile != null ? group_profile.mask : "",
             source: subscription_tags[tag] ? "subscription" : "",
             link: subscription_links[tag] || manual_links[tag] || "",
             excludeKey: exclude_keys[tag] || ""
         });
+        section_nodes[length(section_nodes) - 1] = apply_urltest_node_fields(section_nodes[length(section_nodes) - 1], group_details, tag);
     }
+    ensure_member_probe_ports(config, section_name, section_nodes, node_seq);
     nodes_map[section_name] = section_nodes;
-    apply_section_egress_mark(config, section, tags);
+    apply_section_egress_mark(config, section, dial_tags);
 }
 
 function enabled_xray_sections() {
@@ -3785,6 +4089,15 @@ function generate_config(output_path, ports_path) {
 
     if (type(config.observatory) == "object" && length(array_or_empty(config.observatory.subjectSelector)) == 0)
         delete config.observatory;
+    if (type(config.api) == "object" && type(config.observatory) == "object") {
+        let services = array_or_empty(config.api.services);
+        let enabled = false;
+        for (let service in services)
+            if (as_string(service) == "ObservatoryService")
+                enabled = true;
+        if (!enabled)
+            push(config.api.services, "ObservatoryService");
+    }
     if (length(array_or_empty(config.routing.balancers)) == 0)
         delete config.routing.balancers;
 
@@ -3842,7 +4155,7 @@ function collect_download_tags(config, taken, section) {
     let tags = [];
     let display_names = {};
     add_manual_links(config, taken, section, tags, display_names);
-    add_subscriptions(config, taken, section, tags, display_names);
+    add_subscriptions(config, taken, section, tags, display_names, null, null, null, false);
     add_json_outbounds(config, taken, section, tags, display_names);
     add_xdrive_outbounds(config, taken, section, tags, display_names);
     add_interfaces(config, taken, section, tags, display_names);
@@ -4097,6 +4410,62 @@ function generate_download_socks(section_name, output_path, listen_port) {
         generate_fail("failed to write download socks config");
 }
 
+function render_subscription_fixture(section_path) {
+    section_path = as_string(section_path);
+    let raw = fs.readfile(section_path);
+    if (raw == null)
+        generate_fail("failed to read subscription fixture");
+    let section = parse_json_text(raw);
+    if (type(section) != "object")
+        generate_fail("subscription fixture is not an object");
+    let config = empty_config();
+    let taken = {};
+    let tags = [];
+    let display_names = {};
+    let share_links = {};
+    let exclude_keys = {};
+    let with_groups = option(section, "profile_groups", "1") != "0";
+    let group_details = {};
+    add_subscriptions(config, taken, section, tags, display_names, share_links, exclude_keys, null, with_groups, group_details);
+    let nodes = [];
+    for (let tag in tags) {
+        tag = as_string(tag);
+        let outbound = outbound_by_tag(config, tag);
+        let protocol = as_string(object_or_empty(outbound).protocol || "");
+        if (lc(protocol) == "loopback")
+            protocol = "URLTest";
+        let group_profile = protocol == "URLTest" ? loopback_member_profile(config, tag) : null;
+        push(nodes, {
+            tag: tag,
+            name: as_string(display_names[tag] || tag),
+            protocol: protocol,
+            groupProtocol: group_profile != null ? group_profile.protocol : "",
+            groupNetwork: group_profile != null ? group_profile.network : "",
+            groupSecurity: group_profile != null ? group_profile.security : "",
+            groupMask: group_profile != null ? group_profile.mask : ""
+        });
+        nodes[length(nodes) - 1] = apply_urltest_node_fields(nodes[length(nodes) - 1], group_details, tag);
+    }
+    let hidden = [];
+    for (let outbound in array_or_empty(config.outbounds)) {
+        outbound = object_or_empty(outbound);
+        let tag = as_string(outbound.tag || "");
+        if (tag == "" || lc(as_string(outbound.protocol || "")) == "freedom" || lc(as_string(outbound.protocol || "")) == "blackhole")
+            continue;
+        let listed = false;
+        for (let node in nodes)
+            if (as_string(node.tag) == tag)
+                listed = true;
+        if (!listed)
+            push(hidden, tag);
+    }
+    print(sprintf("%J", {
+        nodes: nodes,
+        hidden: hidden,
+        balancers: array_or_empty(object_or_empty(config.routing).balancers)
+    }), "\n");
+}
+
 let mode = ARGV[0] || "";
 if (mode == "generate-config")
     generate_config(ARGV[1] || "", ARGV[2] || "");
@@ -4104,7 +4473,9 @@ else if (mode == "download-socks")
     generate_download_socks(ARGV[1] || "", ARGV[2] || "", ARGV[3] || "");
 else if (mode == "enabled-sections")
     print(sprintf("%J", enabled_xray_sections()), "\n");
+else if (mode == "render-subscription")
+    render_subscription_fixture(ARGV[1] || "");
 else {
-    warn("Usage: xray/generator.uc <generate-config|enabled-sections> ...\n");
+    warn("Usage: xray/generator.uc <generate-config|download-socks|enabled-sections|render-subscription> ...\n");
     exit(1);
 }

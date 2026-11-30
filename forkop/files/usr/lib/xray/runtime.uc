@@ -125,6 +125,10 @@ function subscription_cache_stamp() {
     let stamps = [];
     for (let path in fs.glob(dir + "/*.json"))
         push(stamps, file_content_stamp(path));
+    for (let suffix in [ ".url", ".user_agent", ".hwid" ]) {
+        for (let path in fs.glob(dir + "/*" + suffix))
+            push(stamps, file_content_stamp(path));
+    }
     sort(stamps);
     if (length(stamps) == 0)
         return dir + ":empty";
@@ -202,6 +206,8 @@ function persist_lists_locally() {
 }
 
 function can_reuse_generated_config() {
+    if (getenv("FORKOP_XRAY_FORCE_GENERATE") == "1")
+        return false;
     if (!persist_lists_locally())
         return false;
     if (!file_exists(xray_constants.XRAY_CONFIG))
@@ -828,7 +834,7 @@ function restart_outbound_json(tag) {
         write_json({ success: false, error: "outbound was not found" });
         return 1;
     }
-    if (!restartable_xray_protocol(outbound.protocol)) {
+    if (!restartable_xray_protocol(outbound.protocol) && lower_text(as_string(outbound.protocol || "")) != "loopback") {
         write_json({ success: false, error: "this outbound cannot be restarted" });
         return 1;
     }
@@ -2208,10 +2214,271 @@ function active_node_tag(section_name, list, strategy_name, detours) {
     return as_string(urltest_chosen[section_name] || "");
 }
 
+function read_varint(data, offset) {
+    let result = 0;
+    let shift = 0;
+    let i = int(offset || 0);
+    let size = length(data);
+    while (i < size && shift <= 28) {
+        let byte = ord(substr(data, i, 1));
+        i++;
+        result += (byte & 127) * (1 << shift);
+        shift += 7;
+        if ((byte & 128) == 0)
+            return [ result, i ];
+    }
+    return null;
+}
+
+function parse_outbound_status(data) {
+    let tag = "";
+    let alive = false;
+    let delay = 0;
+    let seen = false;
+    let i = 0;
+    let size = length(data);
+    while (i < size) {
+        let key = read_varint(data, i);
+        if (key == null)
+            return null;
+        i = key[1];
+        let field = int(key[0] / 8);
+        let wire = key[0] % 8;
+        if (wire == 2) {
+            let len = read_varint(data, i);
+            if (len == null || i + len[0] > size)
+                return null;
+            i = len[1];
+            let chunk = substr(data, i, len[0]);
+            i += len[0];
+            if (field == 4) {
+                tag = chunk;
+                seen = true;
+            }
+        }
+        else if (wire == 0) {
+            let value = read_varint(data, i);
+            if (value == null)
+                return null;
+            i = value[1];
+            if (field == 1) {
+                alive = value[0] != 0;
+                seen = true;
+            }
+            else if (field == 2) {
+                delay = int(value[0] || 0);
+                seen = true;
+            }
+        }
+        else if (wire == 5) {
+            i += 4;
+        }
+        else if (wire == 1) {
+            i += 8;
+        }
+        else
+            return null;
+        if (i > size)
+            return null;
+    }
+    if (!seen || tag == "")
+        return null;
+    return { tag: tag, alive: alive, delay: delay > 0 ? delay : 0 };
+}
+
+function parse_observatory_message(data) {
+    let result = {};
+    let i = 0;
+    let size = length(data);
+    while (i < size) {
+        let key = read_varint(data, i);
+        if (key == null)
+            break;
+        i = key[1];
+        let field = int(key[0] / 8);
+        let wire = key[0] % 8;
+        if (wire == 2) {
+            let len = read_varint(data, i);
+            if (len == null || len[1] + len[0] > size)
+                break;
+            i = len[1];
+            let chunk = substr(data, i, len[0]);
+            i += len[0];
+            if (field == 1) {
+                let status = parse_outbound_status(chunk);
+                if (status != null)
+                    result[status.tag] = status;
+            }
+        }
+        else if (wire == 0) {
+            let value = read_varint(data, i);
+            if (value == null)
+                break;
+            i = value[1];
+        }
+        else if (wire == 5)
+            i += 4;
+        else if (wire == 1)
+            i += 8;
+        else
+            break;
+    }
+    return result;
+}
+
+function parse_observatory_body(data) {
+    data = as_string(data);
+    let result = {};
+    let i = 0;
+    let size = length(data);
+    while (i + 5 <= size) {
+        let flags = ord(substr(data, i, 1));
+        if (flags != 0 && flags != 1)
+            break;
+        let len = (ord(substr(data, i + 1, 1)) << 24) + (ord(substr(data, i + 2, 1)) << 16) + (ord(substr(data, i + 3, 1)) << 8) + ord(substr(data, i + 4, 1));
+        i += 5;
+        if (len < 0 || i + len > size)
+            break;
+        if ((flags & 1) == 0) {
+            let parsed = parse_observatory_message(substr(data, i, len));
+            for (let tag in parsed)
+                result[tag] = parsed[tag];
+        }
+        i += len;
+    }
+    if (length(keys(result)) == 0 && size > 0 && ord(substr(data, 0, 1)) != 0)
+        return parse_observatory_message(data);
+    return result;
+}
+
+function parse_balancer_selection(text) {
+    let override_tag = "";
+    let selected = "";
+    let section = "";
+    for (let line in split(as_string(text), "\n")) {
+        let raw = trim(line);
+        if (raw == "- Selecting Override:") {
+            section = "override";
+            continue;
+        }
+        if (raw == "- Selects:") {
+            section = "selects";
+            continue;
+        }
+        let found = match(raw, /^[0-9]+[ \t]+(.+)$/);
+        if (found == null)
+            continue;
+        let tag = trim(found[1]);
+        if (tag == "")
+            continue;
+        if (section == "override" && override_tag == "")
+            override_tag = tag;
+        if (section == "selects" && selected == "")
+            selected = tag;
+    }
+    return override_tag != "" ? override_tag : selected;
+}
+
+function read_observatory_status() {
+    if (!process_running())
+        return {};
+    let request = "/tmp/forkop-xray-observatory.req";
+    let body = "/tmp/forkop-xray-observatory.grpc";
+    if (write_file(request, "\0\0\0\0\0") == null)
+        return {};
+    let endpoint = "http://127.0.0.1:" + as_string(xray_constants.XRAY_API_PORT) + "/xray.core.app.observatory.command.ObservatoryService/GetOutboundStatus";
+    let status = command_status(
+        "curl -sS --http2-prior-knowledge --max-time 3 " +
+        "-H " + shell_quote("content-type: application/grpc") + " " +
+        "-H " + shell_quote("te: trailers") + " " +
+        "--data-binary @" + shell_quote(request) + " " +
+        "-o " + shell_quote(body) + " " + shell_quote(endpoint) + " >/dev/null 2>&1"
+    );
+    if (status != 0)
+        return {};
+    return parse_observatory_body(read_file(body));
+}
+
+function read_balancer_selection(balancer) {
+    balancer = trim(as_string(balancer));
+    if (balancer == "" || !process_running())
+        return "";
+    let output = command_output_from_args([
+        xray_constants.XRAY_BIN, "api", "bi",
+        "-s", "127.0.0.1:" + as_string(xray_constants.XRAY_API_PORT),
+        "-t", "2",
+        balancer
+    ]);
+    return parse_balancer_selection(output);
+}
+
+function profile_probe_cache_path() {
+    return "/tmp/forkop-xray-profile-probes.json";
+}
+
+function read_profile_probe_cache(balancers) {
+    let now = int(time());
+    let cached = read_json_object(profile_probe_cache_path());
+    if (type(cached) == "object" && int(cached.fetched || 0) + 15 >= now && type(cached.status) == "object" && type(cached.selected) == "object") {
+        let complete = true;
+        for (let balancer in array_or_empty(balancers))
+            if (cached.selected[as_string(balancer)] == null)
+                complete = false;
+        if (complete)
+            return cached;
+    }
+    let selected = {};
+    for (let balancer in array_or_empty(balancers)) {
+        balancer = as_string(balancer);
+        if (balancer == "")
+            continue;
+        let tag = read_balancer_selection(balancer);
+        selected[balancer] = tag;
+    }
+    let value = {
+        fetched: now,
+        status: read_observatory_status(),
+        selected: selected
+    };
+    write_file(profile_probe_cache_path(), sprintf("%J\n", value));
+    return value;
+}
+
+function annotate_urltest_members(node, probe, delays) {
+    let members = array_or_empty(object_or_empty(node).urlTestMembers);
+    if (length(members) == 0)
+        return;
+    probe = object_or_empty(probe);
+    delays = object_or_empty(delays);
+    let status = object_or_empty(probe.status);
+    let selected = object_or_empty(probe.selected);
+    let chosen = as_string(selected[as_string(object_or_empty(node).urlTestBalancer || "")] || "");
+    for (let member in members) {
+        if (type(member) != "object")
+            continue;
+        let tag = as_string(member.tag || "");
+        let sample = object_or_empty(status[tag]);
+        let known = sample.tag != null || sample.alive != null || status[tag] != null;
+        let observed = known && sample.alive == true ? int(sample.delay || 0) : 0;
+        let measured = delays[tag] != null ? int(delays[tag] || 0) : 0;
+        member.delay = measured > 0 ? measured : observed;
+        member.selected = chosen != "" && tag == chosen;
+    }
+}
+
 function nodes_with_latency() {
     let nodes = read_nodes();
     let delays = read_json_object(xray_constants.XRAY_LATENCY_FILE);
     let detours = latest_detour_index();
+    let profile_balancers = [];
+    for (let section_name in nodes) {
+        for (let node in array_or_empty(nodes[section_name])) {
+            let balancer = as_string(object_or_empty(node).urlTestBalancer || "");
+            if (balancer != "")
+                push(profile_balancers, balancer);
+        }
+    }
+    let profile_probe = length(profile_balancers) > 0 ? read_profile_probe_cache(profile_balancers) : {};
     for (let section_name in nodes) {
         let list = array_or_empty(nodes[section_name]);
         let strategy_name = "auto";
@@ -2228,6 +2495,7 @@ function nodes_with_latency() {
             node.delay = delay;
             if (delays[tag] != null)
                 node.probed = true;
+            annotate_urltest_members(node, profile_probe, delays);
         }
         let tile = null;
         let active = null;
@@ -2690,6 +2958,21 @@ function section_status_probe_url(section) {
     return "https://www.gstatic.com/generate_204";
 }
 
+function probe_hidden_urltest_members(section_name, delays, url) {
+    let seen = {};
+    for (let node in array_or_empty(read_nodes()[section_name])) {
+        for (let member in array_or_empty(object_or_empty(node).urlTestMembers)) {
+            member = object_or_empty(member);
+            let tag = as_string(member.tag || "");
+            let port = int(member.port || 0);
+            if (tag == "" || port <= 0 || seen[tag] || node_port_by_tag(tag) > 0)
+                continue;
+            seen[tag] = true;
+            delays[tag] = probe_socks_delay(port, url, 5000);
+        }
+    }
+}
+
 function record_node_delays(section, delays) {
     section = object_or_empty(section);
     let name = as_string(section[".name"] || "");
@@ -2701,6 +2984,18 @@ function record_node_delays(section, delays) {
         if (tag == "" || tag == xray_constants.XRAY_URLTEST_TAG)
             continue;
         delays[tag] = probe_socks_delay(node_port_by_tag(tag), url, 5000);
+    }
+}
+
+function probe_hidden_urltest_member_delays(delays) {
+    for (let section in uci_core.section_objects("forkop", "section")) {
+        section = object_or_empty(section);
+        let name = as_string(section[".name"] || "");
+        if (name == "" || as_string(section.enabled || "1") == "0")
+            continue;
+        if (!section_is_connection(section) || section_core_name(section) != "xray")
+            continue;
+        probe_hidden_urltest_members(name, delays, section_status_probe_url(section));
     }
 }
 
@@ -2824,6 +3119,8 @@ function urltest_tick() {
         changed = true;
         log_message("Xray URLTest: " + name + " -> " + best_tag + " (" + as_string(best_delay) + "ms)", "info");
     }
+    urltest_step = "groups";
+    probe_hidden_urltest_member_delays(delays);
     urltest_step = "write";
     write_latency_delays(delays);
     if (!changed)
@@ -2950,6 +3247,10 @@ else if (mode == "close-connection")
     exit(close_connection_json(ARGV[1] || ""));
 else if (mode == "close-all-connections")
     exit(close_all_connections_json());
+else if (mode == "parse-observatory")
+    write_json(parse_observatory_body(read_file(ARGV[1] || "")));
+else if (mode == "parse-balancer")
+    write_json({ selected: parse_balancer_selection(read_file(ARGV[1] || "")) });
 else if (mode == "needed")
     exit(xray_needed() ? 0 : 1);
 else {

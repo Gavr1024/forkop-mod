@@ -3719,44 +3719,32 @@ function addSubscriptionUrlItemOptions(itemSection, options = {}) {
   o.depends("prefix_nodes", "1");
   o.rmempty = false;
 
-  o = restrictSectionEngine(
-    itemSection.option(
-      form.Flag,
-      "include_urltest_groups",
-      _("Import subscription URLTest groups"),
-      _("Import URLTest groups returned by this subscription provider."),
-    ),
-    "sing-box",
-    parentSectionForItem,
+  o = itemSection.option(
+    form.Flag,
+    "include_urltest_groups",
+    _("Import subscription URLTest groups"),
+    _("Import URLTest groups returned by this subscription provider."),
   );
   o.default = "1";
   o.rmempty = false;
 
-  o = restrictSectionEngine(
-    itemSection.option(
-      form.Flag,
-      "hide_urltest_group_outbounds",
-      _("Hide URLTest group nodes"),
-      _(
-        "Hide individual nodes that are already included in imported subscription URLTest groups.",
-      ),
+  o = itemSection.option(
+    form.Flag,
+    "hide_urltest_group_outbounds",
+    _("Hide URLTest group nodes"),
+    _(
+      "Hide individual nodes that are already included in imported subscription URLTest groups.",
     ),
-    "sing-box",
-    parentSectionForItem,
   );
   o.depends("include_urltest_groups", "1");
   o.default = "1";
   o.rmempty = false;
 
-  o = restrictSectionEngine(
-    itemSection.option(
-      form.Flag,
-      "hide_detour_outbounds",
-      _("Hide cascade connection nodes"),
-      _("Hide intermediate nodes used as detours by other subscription nodes."),
-    ),
-    "sing-box",
-    parentSectionForItem,
+  o = itemSection.option(
+    form.Flag,
+    "hide_detour_outbounds",
+    _("Hide cascade connection nodes"),
+    _("Hide intermediate nodes used as detours by other subscription nodes."),
   );
   o.default = "1";
   o.rmempty = false;

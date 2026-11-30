@@ -362,6 +362,35 @@ async function followSubscriptionUpdateState(
   }
 }
 
+function latencyListCount(tag: unknown) {
+  const values = Array.isArray(tag)
+    ? tag
+    : (() => {
+        if (typeof tag !== 'string' || tag === '') {
+          return [];
+        }
+        try {
+          const parsed = JSON.parse(tag);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })();
+  return values.filter((item) => typeof item === 'string' && item.length > 0)
+    .length;
+}
+
+function latencyTestWaitMs(latencyType: string, tag: unknown) {
+  if (latencyType !== 'proxy_list') {
+    return 30 * 1000;
+  }
+  const count = latencyListCount(tag);
+  if (count <= 0) {
+    return 30 * 1000;
+  }
+  return count * 5 * 1000 + 15 * 1000;
+}
+
 async function completeLatencyTestJob(jobId: string, sectionName: string) {
   setLatencyFetching(sectionName, false);
 
@@ -403,7 +432,11 @@ async function followLatencyTestState(state: Forkop.LatencyActionState) {
 
   try {
     if (state.running) {
-      await ForkopShellMethods.waitLatencyTestJob(jobId);
+      await ForkopShellMethods.waitLatencyTestJob(
+        jobId,
+        Date.now(),
+        latencyTestWaitMs(state.latency_type, state.tag),
+      );
     }
 
     await completeLatencyTestJob(jobId, sectionName);
@@ -831,7 +864,11 @@ async function handleTestLatency(
 
     followedLatencyJobs.add(jobId);
     ownsJobFollow = true;
-    await ForkopShellMethods.waitLatencyTestJob(jobId);
+    await ForkopShellMethods.waitLatencyTestJob(
+      jobId,
+      Date.now(),
+      latencyTestWaitMs(latencyType, tag),
+    );
     await completeLatencyTestJob(jobId, sectionName);
     completed = true;
   } catch (error) {
@@ -992,6 +1029,32 @@ function renderUrlTestCopyButton(
   );
 }
 
+function urlTestDetailFields(info: Forkop.UrlTestInfo) {
+  const selectedMember = info.outbounds.find((member) => member.selected);
+  const fields: Array<{
+    label: string;
+    value?: unknown;
+    children?: Array<HTMLElement | string>;
+  }> = [];
+  if (!info.xray || selectedMember) {
+    fields.push({
+      label: _('Selected'),
+      children: [renderUrlTestSelectedValue(info)],
+    });
+  }
+  fields.push({ label: _('Testing URL'), children: [renderDetailsUrl(info.url)] });
+  fields.push({ label: _('Interval'), value: info.interval });
+  if (!info.xray) {
+    fields.push({ label: _('Tolerance'), value: info.tolerance });
+    fields.push({ label: _('Idle timeout'), value: info.idleTimeout });
+    fields.push({
+      label: _('Interrupt connections'),
+      value: info.interruptExistConnections,
+    });
+  }
+  return fields;
+}
+
 function renderUrlTestInfoModal(outbound: Forkop.Outbound) {
   const info = outbound.urlTestInfo;
 
@@ -999,24 +1062,7 @@ function renderUrlTestInfoModal(outbound: Forkop.Outbound) {
     return E('div', {}, _('URLTest details are unavailable'));
   }
 
-  const fields: Array<{
-    label: string;
-    value?: unknown;
-    children?: Array<HTMLElement | string>;
-  }> = [
-    {
-      label: _('Selected'),
-      children: [renderUrlTestSelectedValue(info)],
-    },
-    { label: _('Testing URL'), children: [renderDetailsUrl(info.url)] },
-    { label: _('Interval'), value: info.interval },
-    { label: _('Tolerance'), value: info.tolerance },
-    { label: _('Idle timeout'), value: info.idleTimeout },
-    {
-      label: _('Interrupt connections'),
-      value: info.interruptExistConnections,
-    },
-  ];
+  const fields = urlTestDetailFields(info);
 
   return E('div', { class: 'fkp_dashboard-page__urltest-details' }, [
     E(

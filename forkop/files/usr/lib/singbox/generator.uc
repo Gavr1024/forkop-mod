@@ -22,6 +22,7 @@ let hostresolve = require("core.hostresolve");
 let engine = require("core.engine");
 let foreign_dns = require("routing.foreign_dns");
 let subscription_share_link = require("subscription.share_link");
+let parser = require("subscription.parser");
 let uci = null;
 let fixture_uci_data = null;
 let runtime_settings_cache = null;
@@ -484,7 +485,27 @@ function section_reality_mlkem_enabled(section) {
     return sing_box_reality_mlkem_supported() && bool_option(section, "reality_new_xray", false);
 }
 
+function omit_singbox_reality_spider(outbound) {
+    if (type(outbound) != "object" || type(outbound.tls) != "object")
+        return;
+    let reality = outbound.tls.reality;
+    if (type(reality) != "object" || (reality.spider_x == null && reality.spiderX == null))
+        return;
+    let next_reality = {};
+    for (let key, value in reality) {
+        if (key == "spider_x" || key == "spiderX")
+            continue;
+        next_reality[key] = value;
+    }
+    let tls = {};
+    for (let key, value in outbound.tls)
+        tls[key] = value;
+    tls.reality = next_reality;
+    outbound.tls = tls;
+}
+
 function apply_reality_mlkem(outbound, section) {
+    omit_singbox_reality_spider(outbound);
     if (type(outbound) != "object" || type(outbound.tls) != "object")
         return;
     let reality = outbound.tls.reality;
@@ -931,7 +952,7 @@ function copy_subscription_outbound(outbound, new_tag) {
     let copy = {};
     for (let key, value in outbound) {
         if (key != "tag" && key != "remark" && key != "share_link" &&
-            key != "__forkop_hidden" && key != "__forkop_allow_group")
+            key != "__forkop_hidden" && key != "__forkop_allow_group" && key != "__forkop_profile")
             copy[key] = value;
     }
     if ((as_string(copy.type || "") == "hysteria2" || as_string(copy.type || "") == "tuic") &&
@@ -945,6 +966,7 @@ function copy_subscription_outbound(outbound, new_tag) {
         copy.tls = tls;
     }
     copy.tag = new_tag;
+    omit_singbox_reality_spider(copy);
     return copy;
 }
 
@@ -1092,6 +1114,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
     let display_names = [];
     let source_links = [];
     let group_flags = [];
+    let profile_flags = [];
     let hidden_flags = [];
     let tag_map = {};
     for (let i = 0; i < length(outbounds); i++) {
@@ -1104,7 +1127,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
             display_name = node_prefix + " " + display_name;
             base = display_name;
         }
-        if (!subscription_group_outbound(outbound) && connections.subscription_name_excluded(section, display_name))
+        if (connections.subscription_name_excluded(section, display_name))
             continue;
         let new_tag = unique_tag(base, taken);
         taken[new_tag] = true;
@@ -1121,6 +1144,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
             source_link = subscription_share_link.serialize_outbound_link(outbound);
         push(source_links, source_link);
         push(group_flags, subscription_group_outbound(outbound));
+        push(profile_flags, internal_flag(outbound.__forkop_profile));
         push(hidden_flags, subscription_hidden_outbound(outbound, visibility_refs, hide_urltest_group_outbounds, hide_detour_outbounds));
     }
 
@@ -1150,7 +1174,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         );
         if (hidden_flags[i] !== true) {
             push(selector_tags, outbound.tag);
-            runtime_subscription.remember_urltest_group(state, outbound.tag, display_names[i], outbound);
+            runtime_subscription.remember_urltest_group(state, outbound.tag, display_names[i], outbound, profile_flags[i] === true);
         }
     }
     return added;
@@ -1979,7 +2003,7 @@ function split_host_port(value) {
 function tls_alpn_array(value, transport) {
     value = as_string(value);
     transport = lc(as_string(transport));
-    if (value == "" && transport == "xhttp")
+    if (value == "" && (transport == "xhttp" || transport == "splithttp"))
         return [ "h2", "http/1.1" ];
     if (value != "" && (transport == "ws" || transport == "httpupgrade"))
         return [ "http/1.1" ];
@@ -2057,6 +2081,8 @@ function apply_link_transport(outbound, query) {
 
     if (transport == "h2")
         transport = "http";
+    if (transport == "splithttp")
+        transport = "xhttp";
 
     let result = { type: transport };
     if (transport == "http") {
@@ -2096,6 +2122,22 @@ function apply_link_transport(outbound, query) {
     }
 
     outbound.transport = result;
+}
+
+function apply_parsed_xhttp_transport(outbound, link, query) {
+    let transport = lc(as_string(object_or_empty(query).type || ""));
+    if (transport != "xhttp" && transport != "splithttp")
+        return false;
+
+    let parsed = parser.parse_share_link(link);
+    if (type(parsed) != "object" || type(parsed.transport) != "object")
+        return false;
+
+    outbound.transport = parsed.transport;
+    if (type(outbound.tls) == "object" && outbound.tls.alpn == null &&
+        type(parsed.tls) == "object" && type(parsed.tls.alpn) == "array")
+        outbound.tls.alpn = parsed.tls.alpn;
+    return true;
 }
 
 function manual_socks_outbound(link, tag_name) {
@@ -2208,7 +2250,8 @@ function manual_vless_outbound(link, tag_name) {
     if (packet_encoding == "xudp" || packet_encoding == "packetaddr")
         outbound.packet_encoding = packet_encoding;
     apply_link_tls(outbound, "vless", query);
-    apply_link_transport(outbound, query);
+    if (!apply_parsed_xhttp_transport(outbound, link, query))
+        apply_link_transport(outbound, query);
     return outbound;
 }
 
@@ -2310,7 +2353,8 @@ function manual_trojan_outbound(link, tag_name) {
         password
     };
     apply_link_tls(outbound, "trojan", query);
-    apply_link_transport(outbound, query);
+    if (!apply_parsed_xhttp_transport(outbound, link, query))
+        apply_link_transport(outbound, query);
     return outbound;
 }
 
@@ -5318,6 +5362,7 @@ function prepare_json_connection_outbounds(section, taken) {
 function add_connection_json_outbounds(config, state, section, taken, selector_tags, urltest_candidate_tags) {
     for (let item in prepare_json_connection_outbounds(section, taken)) {
         let outbound = item.outbound;
+        omit_singbox_reality_spider(outbound);
         apply_reality_mlkem(outbound, section);
         let tag_name = outbound.tag;
         push(config.outbounds, outbound);

@@ -69,7 +69,7 @@ function split_csv(value) {
 
 function tls_alpn_for_transport(alpn, transport) {
     transport = lc(as_string(transport));
-    if (transport == "xhttp" && length(alpn) == 0)
+    if ((transport == "xhttp" || transport == "splithttp") && length(alpn) == 0)
         return ["h2", "http/1.1"];
     if ((transport == "ws" || transport == "httpupgrade") && length(alpn) > 0)
         return ["http/1.1"];
@@ -614,7 +614,7 @@ function add_tls(url, security, default_tls) {
 
 function add_transport(url) {
     let query = object_or_empty(url.query);
-    let transport = query.type || "";
+    let transport = lc(as_string(query.type || ""));
     if (transport == "" || transport == "tcp" || transport == "raw")
         return null;
 
@@ -658,7 +658,7 @@ function add_transport(url) {
             result.host = host;
         return result;
     }
-    if (transport == "xhttp") {
+    if (transport == "xhttp" || transport == "splithttp") {
         if (path == "")
             path = "/";
         if (host == "")
@@ -2183,11 +2183,24 @@ function xray_tls_from_stream(stream, network) {
             tls.reality.public_key = public_key;
         if (short_id != "")
             tls.reality.short_id = short_id;
+        let spider = xray_first_string([reality.spiderX, reality.spider_x, settings.spiderX, settings.spider_x]);
+        if (spider != "" && spider != "/")
+            tls.reality.spider_x = spider;
         if (!tls.utls)
             tls.utls = { enabled: true, fingerprint: "chrome" };
     }
 
     return tls;
+}
+
+function xhttp_stream_settings(stream) {
+    stream = object_or_empty(stream);
+    let settings = object_or_empty(stream.xhttpSettings);
+    if (length(keys(settings)) == 0)
+        settings = object_or_empty(stream.splithttpSettings);
+    if (length(keys(settings)) == 0)
+        settings = object_or_empty(stream.splitHttpSettings);
+    return settings;
 }
 
 function xray_transport_from_stream(stream) {
@@ -2238,8 +2251,9 @@ function xray_transport_from_stream(stream) {
         return result;
     }
 
-    if (network == "xhttp") {
-        let settings = object_or_empty(stream.xhttpSettings);
+    if (network == "xhttp" || network == "splithttp") {
+        let settings = xhttp_stream_settings(stream);
+        let extra_settings = xhttp_extra_settings(settings);
         let result = {
             type: "xhttp",
             mode: as_string(settings.mode || "auto"),
@@ -2253,12 +2267,12 @@ function xray_transport_from_stream(stream) {
             result.mode = "auto";
         if (as_string(settings.host || "") != "")
             result.host = as_string(settings.host);
-        xhttp_optional_positive_range(result, "x_padding_bytes", xhttp_setting_value(settings, settings, "xPaddingBytes", "x_padding_bytes"));
-        xhttp_optional_bool(result, "no_grpc_header", xhttp_setting_value(settings, settings, "noGRPCHeader", "no_grpc_header"));
-        xhttp_optional_positive_range(result, "sc_max_each_post_bytes", xhttp_setting_value(settings, settings, "scMaxEachPostBytes", "sc_max_each_post_bytes"));
-        xhttp_optional_range(result, "sc_min_posts_interval_ms", xhttp_setting_value(settings, settings, "scMinPostsIntervalMs", "sc_min_posts_interval_ms"));
-        xhttp_optional_range(result, "sc_stream_up_server_secs", xhttp_setting_value(settings, settings, "scStreamUpServerSecs", "sc_stream_up_server_secs"));
-        let xmux = xhttp_normalize_xmux(settings.xmux);
+        xhttp_optional_positive_range(result, "x_padding_bytes", xhttp_setting_value(settings, extra_settings, "xPaddingBytes", "x_padding_bytes"));
+        xhttp_optional_bool(result, "no_grpc_header", xhttp_setting_value(settings, extra_settings, "noGRPCHeader", "no_grpc_header"));
+        xhttp_optional_positive_range(result, "sc_max_each_post_bytes", xhttp_setting_value(settings, extra_settings, "scMaxEachPostBytes", "sc_max_each_post_bytes"));
+        xhttp_optional_range(result, "sc_min_posts_interval_ms", xhttp_setting_value(settings, extra_settings, "scMinPostsIntervalMs", "sc_min_posts_interval_ms"));
+        xhttp_optional_range(result, "sc_stream_up_server_secs", xhttp_setting_value(settings, extra_settings, "scStreamUpServerSecs", "sc_stream_up_server_secs"));
+        let xmux = xhttp_normalize_xmux(xhttp_setting_value(settings, extra_settings, "xmux", "xmux"));
         if (xmux)
             result.xmux = xmux;
         return result;
@@ -2306,11 +2320,18 @@ function xray_tag_base(original_tag, config_index, config_count) {
 }
 
 function convert_xray_vless(outbound, tag) {
-    let vnext = xray_first_array_object(object_or_empty(outbound.settings).vnext);
+    let settings = object_or_empty(outbound.settings);
+    let vnext = xray_first_array_object(settings.vnext);
     let user = xray_first_array_object(vnext.users);
     let server = as_string(vnext.address || "");
     let port = xray_valid_port_value(vnext.port);
-    let uuid = as_string(user.id || "");
+    let uuid = as_string(user.id || user.uuid || "");
+    if (server == "")
+        server = as_string(settings.address || "");
+    if (port == null)
+        port = xray_valid_port_value(settings.port);
+    if (uuid == "")
+        uuid = as_string(settings.id || "");
     if (server == "" || port == null || uuid == "")
         return null;
 
@@ -2323,11 +2344,13 @@ function convert_xray_vless(outbound, tag) {
     };
 
     let flow = as_string(user.flow || "");
+    if (flow == "")
+        flow = as_string(settings.flow || "");
     if (!vless_flow_supported(flow))
         return null;
     if (flow != "")
         result.flow = flow;
-    let encryption = normalize_vless_encryption(user.encryption || "");
+    let encryption = normalize_vless_encryption(user.encryption || settings.encryption || "");
     if (encryption != "")
         result.encryption = encryption;
 
@@ -2620,6 +2643,27 @@ function xray_add_converted_outbound(result, item, tag_map, visible, display_nam
     push(result, converted);
 }
 
+function xray_push_profile_group(result, taken, group_base, urltest_outbounds, urltest_options, profile) {
+    urltest_outbounds = array_or_empty(urltest_outbounds);
+    group_base = as_string(group_base);
+    if (length(urltest_outbounds) == 0 || group_base == "")
+        return;
+
+    let group_tag = xray_unique_tag(group_base, taken);
+    taken[group_tag] = true;
+    let group = {
+        type: "urltest",
+        tag: group_tag,
+        outbounds: urltest_outbounds,
+        remark: group_base,
+        __forkop_allow_group: true
+    };
+    if (profile)
+        group.__forkop_profile = true;
+    xray_apply_urltest_options(group, urltest_options);
+    push(result, group);
+}
+
 function xray_config_outbounds(config, config_index, config_count, taken) {
     let source_outbounds = array_or_empty(config.outbounds);
     let plan = xray_plan_config_outbounds(config, config_index, config_count, taken);
@@ -2632,29 +2676,38 @@ function xray_config_outbounds(config, config_index, config_count, taken) {
     let result = [];
 
     if (length(balancer_plans) > 0) {
-        for (let plan_index = 0; plan_index < length(balancer_plans); plan_index++) {
-            let plan = balancer_plans[plan_index];
+        let merge_profiles = display_name != "" && length(balancer_plans) > 1;
+        if (merge_profiles) {
             let urltest_outbounds = [];
-            for (let source_tag in array_or_empty(plan.source_tags)) {
-                if (tag_map[source_tag]) {
+            let seen_member = {};
+            for (let plan in balancer_plans) {
+                for (let source_tag in array_or_empty(plan.source_tags)) {
+                    if (!tag_map[source_tag])
+                        continue;
                     visible_source_tags[source_tag] = false;
-                    push(urltest_outbounds, tag_map[source_tag]);
+                    let mapped = tag_map[source_tag];
+                    if (seen_member[mapped])
+                        continue;
+                    seen_member[mapped] = true;
+                    push(urltest_outbounds, mapped);
                 }
             }
+            xray_push_profile_group(result, taken, display_name, urltest_outbounds, object_or_empty(balancer_plans[0]).urltest_options, true);
+        } else {
+            for (let plan_index = 0; plan_index < length(balancer_plans); plan_index++) {
+                let plan = balancer_plans[plan_index];
+                let urltest_outbounds = [];
+                for (let source_tag in array_or_empty(plan.source_tags)) {
+                    if (tag_map[source_tag]) {
+                        visible_source_tags[source_tag] = false;
+                        push(urltest_outbounds, tag_map[source_tag]);
+                    }
+                }
 
-            if (length(urltest_outbounds) > 0) {
-                let group_base = xray_balancer_group_base(plan, display_name, config_index, config_count, plan_index, length(balancer_plans));
-                let group_tag = xray_unique_tag(group_base, taken);
-                taken[group_tag] = true;
-                let group = {
-                    type: "urltest",
-                    tag: group_tag,
-                    outbounds: urltest_outbounds,
-                    remark: group_base != "" ? group_base : group_tag,
-                    __forkop_allow_group: true
-                };
-                xray_apply_urltest_options(group, plan.urltest_options);
-                push(result, group);
+                if (length(urltest_outbounds) > 0) {
+                    let group_base = xray_balancer_group_base(plan, display_name, config_index, config_count, plan_index, length(balancer_plans));
+                    xray_push_profile_group(result, taken, group_base, urltest_outbounds, plan.urltest_options, display_name != "" && group_base == display_name);
+                }
             }
         }
     } else {

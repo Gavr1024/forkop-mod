@@ -196,6 +196,18 @@ function merge_source_metadata(state, section_name, source_section, source_index
         push(state.subscriptionMetadata, item);
 }
 
+function default_metadata_transport(protocol, transport) {
+    protocol = lc(as_string(protocol));
+    transport = lc(as_string(transport));
+    if (transport == "h2")
+        return "http";
+    if (transport != "" && transport != "raw")
+        return transport;
+    if (protocol == "hysteria" || protocol == "hysteria2" || protocol == "hy2" || protocol == "tuic")
+        return "quic";
+    return "tcp";
+}
+
 function remember_outbound_metadata(state, tag_name, display_name, outbound) {
     if (type(state) != "object")
         return;
@@ -204,12 +216,7 @@ function remember_outbound_metadata(state, tag_name, display_name, outbound) {
     if (protocol != "")
         state.outboundMetadata.protocols[tag_name] = protocol;
 
-    let transport = lc(as_string(object_or_empty(outbound.transport).type || ""));
-    if (transport == "" || transport == "raw")
-        transport = "tcp";
-    else if (transport == "h2")
-        transport = "http";
-    state.outboundMetadata.transports[tag_name] = transport;
+    state.outboundMetadata.transports[tag_name] = default_metadata_transport(protocol, object_or_empty(outbound.transport).type);
 
     let tls = type(outbound.tls) == "object" ? outbound.tls : null;
     let security = "none";
@@ -251,7 +258,7 @@ function remember_source_outbound(state, tag_name, display_name, outbound, sourc
     }
 }
 
-function remember_urltest_group(state, tag_name, display_name, outbound) {
+function remember_urltest_group(state, tag_name, display_name, outbound, profile) {
     if (type(state) != "object" || as_string(outbound.type || "") != "urltest")
         return;
 
@@ -264,6 +271,8 @@ function remember_urltest_group(state, tag_name, display_name, outbound) {
         if (outbound[key] != null)
             group[key] = outbound[key];
     }
+    if (profile)
+        group.profile = true;
 
     state.urltestGroups[tag_name] = group;
 }
@@ -307,6 +316,10 @@ function hwid_matches_config(configured_hwid, cached_hwid) {
 }
 
 function source_cache_is_current(source_section, source_entry, expected_user_agent, expected_hwid) {
+    let json_stat = fs.stat(TMP_SUBSCRIPTION_FOLDER + "/" + source_section + ".json");
+    if (json_stat == null || int(json_stat.size || 0) <= 0)
+        return false;
+
     let parsed = parse_source_entry(source_entry);
     let cached_url = file_first_line(TMP_SUBSCRIPTION_FOLDER + "/" + source_section + ".url");
     let cached_user_agent = file_first_line(TMP_SUBSCRIPTION_FOLDER + "/" + source_section + ".user_agent");

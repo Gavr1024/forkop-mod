@@ -43,6 +43,7 @@ type UrlTestCacheGroup = {
   tolerance?: string | number;
   idle_timeout?: string;
   interrupt_exist_connections?: boolean;
+  profile?: boolean;
 };
 
 type PriorityCacheLevel = {
@@ -909,6 +910,63 @@ function getOutboundDisplayName(
   );
 }
 
+function xrayUrlTestMembers(node?: {
+  urlTestMembers?: Array<{
+    tag?: string;
+    name?: string;
+    type?: string;
+    link?: string;
+    delay?: number;
+    selected?: boolean;
+  }>;
+}) {
+  const members = Array.isArray(node?.urlTestMembers) ? node.urlTestMembers : [];
+  return members
+    .map((member) => ({
+      tag: String(member?.tag || '').trim(),
+      name: String(member?.name || '').trim(),
+      type: String(member?.type || '').trim(),
+      link: String(member?.link || '').trim(),
+      delay: Math.max(0, Number(member?.delay) || 0),
+      selected: member?.selected === true,
+    }))
+    .filter((member) => member.tag || member.name);
+}
+
+function xrayUrlTestInfo(
+  item: { value?: ClashAPI.ProxyBase } | undefined,
+  code: string,
+  displayName: string,
+) {
+  const members = xrayUrlTestMembers(item?.value);
+  if (!members.length) {
+    return undefined;
+  }
+  const outbounds = members.map((member) => ({
+    code: member.tag,
+    displayName: member.name || member.tag,
+    latency: member.delay,
+    type: dashboardClashType('', member.type) || protocolLabel(member.type),
+    selected: member.selected,
+    link: member.link,
+    canCopyLink: isCopyableProxyLink(member.link),
+  }));
+  const selected = outbounds.find((member) => member.selected);
+  return {
+    code,
+    displayName,
+    selectedCode: selected?.code,
+    selectedName: selected?.displayName,
+    profile: true,
+    xray: true,
+    url:
+      String(item?.value?.urlTestUrl || '').trim() ||
+      'https://www.gstatic.com/generate_204',
+    interval: String(item?.value?.urlTestInterval || '').trim() || '3m',
+    outbounds,
+  };
+}
+
 function buildUrlTestInfo({
   code,
   displayName,
@@ -976,6 +1034,7 @@ function buildUrlTestInfo({
     displayName: groupCache?.displayName || displayName,
     selectedCode: selectedCode || undefined,
     selectedName: selectedName || undefined,
+    profile: groupCache?.profile === true ? true : undefined,
     url: groupCache?.url,
     interval: groupCache?.interval,
     tolerance: groupCache?.tolerance,
@@ -1143,7 +1202,7 @@ function buildProxyGroupOutbounds(
   const urlTestConfigByCode = new Map(
     urlTestConfigs.map((config) => [config.code, config]),
   );
-  const priorityConfigs = getPriorityConfigs(section);
+  const priorityConfigs = showUrlTest ? getPriorityConfigs(section) : [];
   const priorityConfigByCode = new Map(
     priorityConfigs.map((config) => [config.code, config]),
   );
@@ -1179,8 +1238,9 @@ function buildProxyGroupOutbounds(
     const item = proxyByCode.get(code);
     const urlTestConfig = urlTestConfigByCode.get(code);
     const priorityConfig = priorityConfigByCode.get(code);
+    const fromXrayNode = Boolean(item?.value?.xrayNode);
 
-    if (!showUrlTest && (urlTestConfig || isUrlTestProxyEntry(item))) {
+    if (!showUrlTest && !fromXrayNode && (urlTestConfig || isUrlTestProxyEntry(item))) {
       return [];
     }
 
@@ -1200,7 +1260,7 @@ function buildProxyGroupOutbounds(
         outboundMetadata,
         cachedProxyLinks.has(code),
       );
-    const isRuntimeUrlTest = isUrlTestProxyEntry(item);
+    const isRuntimeUrlTest = isUrlTestProxyEntry(item) && !fromXrayNode;
 
     return [
       {
@@ -1237,7 +1297,7 @@ function buildProxyGroupOutbounds(
                 showDetectedCountries:
                   urlTestConfig?.showDetectedCountries || showDetectedCountries,
               })
-            : undefined,
+            : xrayUrlTestInfo(item, code, displayName),
         priorityInfo: priorityConfig
           ? buildPriorityInfo({
               config: priorityConfig,
@@ -1433,13 +1493,22 @@ function dashboardClashType(
     hy2: 'Hysteria2',
     direct: 'Direct',
     freedom: 'Direct',
+    wireguard: 'WireGuard',
     socks: 'SOCKS',
   };
   const key = String(protocol || '').toLowerCase();
   if (!key) {
     return type;
   }
-  return mapped[key] || type || 'Socks';
+  return mapped[key] || protocolLabel(key) || type || 'Socks';
+}
+
+function protocolLabel(protocol?: string) {
+  const raw = String(protocol || '').trim();
+  if (!raw) {
+    return '';
+  }
+  return raw.replace(/(^|[\s_-])([a-z])/g, (_match, separator, letter) => `${separator}${letter.toUpperCase()}`);
 }
 
 function getOutboundMetadata(dashboardCache?: DashboardSectionCache) {
@@ -1539,6 +1608,9 @@ function clashProtocolType(protocol?: string, kind?: string) {
   if (value === 'auto') {
     return 'Auto';
   }
+  if (value === 'urltest') {
+    return 'URLTest';
+  }
   if (!value) {
     return 'VLESS';
   }
@@ -1558,6 +1630,16 @@ function mergeXrayNodesIntoClashProxies(
         kind?: string;
         network?: string;
         delay?: number;
+        urlTestMembers?: Array<{
+          tag?: string;
+          name?: string;
+          type?: string;
+          link?: string;
+          delay?: number;
+          selected?: boolean;
+        }>;
+        urlTestUrl?: string;
+        urlTestInterval?: string;
       }>
     >;
     selected?: Record<string, string>;
@@ -1611,6 +1693,10 @@ function mergeXrayNodesIntoClashProxies(
             delay > 0
               ? [{ time: new Date().toISOString(), delay }]
               : next[tag]?.history || [],
+          xrayNode: true,
+          urlTestMembers: xrayUrlTestMembers(node),
+          urlTestUrl: String(node.urlTestUrl || ''),
+          urlTestInterval: String(node.urlTestInterval || ''),
           now: undefined,
           all: undefined,
         };

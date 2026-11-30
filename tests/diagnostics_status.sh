@@ -181,15 +181,15 @@ if (!value.progress || value.progress.completed !== 4 || value.progress.total !=
 }
 NODE
 expected_latency_paths=(
-  '/proxies/proxy-a/delay'
-  '/proxies/proxy-b/delay'
   '/group/urltest/delay'
+  '/proxies/proxy-a/delay'
   '/group/provider-urltest/delay'
+  '/proxies/proxy-b/delay'
 )
 for index in "${!expected_latency_paths[@]}"; do
   sed -n "$((index + 2))p" "$WORK_DIR/fake-curl-latencies.log" |
     grep -Fq "${expected_latency_paths[$index]}" ||
-    fail "bulk latency must test ordinary proxies before URLTest groups"
+    fail "bulk latency must follow the dashboard server order"
 done
 
 firewall_rules="$(cat <<'EOF'

@@ -1213,7 +1213,7 @@ async function withTimeout(promise, timeoutMs, operationName, timeoutMessage = _
 
 // src/constants.ts
 var FORKOP_UCI_PACKAGE = "forkop";
-var FORKOP_LUCI_APP_VERSION = "1.0.18";
+var FORKOP_LUCI_APP_VERSION = "1.0.19";
 var FORKOP_ACTION_PROVIDERS_AVAILABILITY_EVENT = "forkop:action-providers-availability";
 var FAKEIP_CHECK_DOMAIN = "fakeip.podkop.fyi";
 var IP_CHECK_DOMAIN = "ip.podkop.fyi";
@@ -2298,6 +2298,19 @@ function getLatencyTestLabel(latencyProgress) {
     total
   )}/${total}`;
 }
+function subscriptionGroupingEnabled() {
+  try {
+    return window.localStorage.getItem("forkop-dashboard-group-subscriptions") === "1";
+  } catch (_error) {
+    return false;
+  }
+}
+function setSubscriptionGroupingEnabled(enabled) {
+  try {
+    window.localStorage.setItem("forkop-dashboard-group-subscriptions", enabled ? "1" : "0");
+  } catch (_error) {
+  }
+}
 function renderDefaultState({
   section,
   onChooseOutbound,
@@ -2378,7 +2391,7 @@ function renderDefaultState({
       latencyProbeClass(latencyProgress, outbound.code)
     ].filter(Boolean).join(" ");
     const urlTestSelected = String(outbound.urlTestInfo?.selectedName || outbound.balancerInfo?.selectedName || "").trim();
-    const showUrlTestSelected = urlTestSelected !== "" && urlTestSelected !== String(outbound.displayName || "").trim();
+    const showUrlTestSelected = !outbound.urlTestInfo?.profile && urlTestSelected !== "" && urlTestSelected !== String(outbound.displayName || "").trim();
     return E(
       "div",
       {
@@ -2570,6 +2583,52 @@ function renderDefaultState({
     subscriptionUpdating,
     onUpdateSubscription
   );
+  const visibleOutbounds = section.outbounds.filter((outbound) => {
+    const excluded = Boolean(outbound.excludeKey) && excludedEntriesFor(section).some((entry) => entry.key === outbound.excludeKey);
+    return !(excluded || hiddenDeadSections[section.sectionName] === true && outboundHasNoAnswer(outbound));
+  });
+  function outboundGrid(outbounds) {
+    return E(
+      "div",
+      { class: "fkp_dashboard-page__outbound-grid" },
+      outbounds.map((outbound) => renderOutbound(outbound))
+    );
+  }
+  function groupedSubscriptionNodes() {
+    const metadataBySource = /* @__PURE__ */ new Map();
+    (section.subscriptionMetadata || []).forEach((metadata) => {
+      const sourceIndex = Number(metadata?.sourceIndex);
+      if (!Number.isInteger(sourceIndex) || sourceIndex < 1) {
+        return;
+      }
+      const current = metadataBySource.get(sourceIndex) || [];
+      current.push(metadata);
+      metadataBySource.set(sourceIndex, current);
+    });
+    const groupedCodes = /* @__PURE__ */ new Set();
+    const groups = [];
+    Array.from(metadataBySource.keys()).sort((left, right) => left - right).forEach((sourceIndex) => {
+      const servers = visibleOutbounds.filter((outbound) => Number(outbound.subscriptionSourceIndex) === sourceIndex);
+      if (!servers.length) {
+        return;
+      }
+      servers.forEach((outbound) => groupedCodes.add(outbound.code));
+      const cards = metadataBySource.get(sourceIndex).map((metadata) => renderSubscriptionMetadata(metadata)).filter(Boolean);
+      groups.push(E("div", { class: "fkp_dashboard-page__subscription-group" }, [
+        ...cards,
+        outboundGrid(servers)
+      ]));
+    });
+    if (!groups.length) {
+      return null;
+    }
+    const rest = visibleOutbounds.filter((outbound) => !groupedCodes.has(outbound.code));
+    return E("div", { class: "fkp_dashboard-page__subscription-groups" }, [
+      ...rest.length ? [outboundGrid(rest)] : [],
+      ...groups
+    ]);
+  }
+  const groupedNodes = subscriptionGroupingEnabled() ? groupedSubscriptionNodes() : null;
   return E("div", { class: "fkp_dashboard-page__outbound-section" }, [
     // Title with test latency
     E("div", { class: "fkp_dashboard-page__outbound-section__title-section" }, [
@@ -2603,6 +2662,25 @@ function renderDefaultState({
             `${_("Excluded")} (${excludedEntriesFor(section).length})`
           )] : [],
           ...subscriptionUpdateAction ? [subscriptionUpdateAction] : [],
+          ...(section.subscriptionSourceCount || 0) > 1 ? [E(
+            "label",
+            {
+              class: "fkp_dashboard-page__subscription-group-toggle",
+              title: _("Show each subscription's servers under its own information. Off keeps every server in one list.")
+            },
+            [
+              E("input", {
+                type: "checkbox",
+                checked: subscriptionGroupingEnabled() ? true : void 0,
+                click: (event) => event.stopPropagation(),
+                change: (event) => {
+                  setSubscriptionGroupingEnabled(event.currentTarget.checked);
+                  void renderSectionsWidget();
+                }
+              }),
+              E("span", {}, _("Under their subscriptions"))
+            ]
+          )] : [],
           E(
             "button",
             {
@@ -2648,12 +2726,9 @@ function renderDefaultState({
       formatSectionTraffic(store.get().sectionTraffic?.[section.sectionName])
     ),
     speedLimitCard(section.sectionName),
-    E("div", { class: "fkp_dashboard-page__outbound-grid" }, [
+    groupedNodes || E("div", { class: "fkp_dashboard-page__outbound-grid" }, [
       ...metadataNodes,
-      ...section.outbounds.filter((outbound) => {
-        const excluded = Boolean(outbound.excludeKey) && excludedEntriesFor(section).some((entry) => entry.key === outbound.excludeKey);
-        return !(excluded || hiddenDeadSections[section.sectionName] === true && outboundHasNoAnswer(outbound));
-      }).map((outbound) => renderOutbound(outbound))
+      ...visibleOutbounds.map((outbound) => renderOutbound(outbound))
     ])
   ]);
 }
@@ -3158,6 +3233,8 @@ var UI_ACTION_TRANSIENT_RPC_GRACE_MS = 3e4;
 var SERVICE_ACTION_TIMEOUT_MS = 2 * 60 * 1e3;
 var SERVICE_ACTION_POLL_INTERVAL_MS = 1e3;
 var LATENCY_TEST_TIMEOUT_MS = 30 * 1e3;
+var LATENCY_LIST_PROBE_MS = 5 * 1e3;
+var LATENCY_LIST_WAIT_MARGIN_MS = 15 * 1e3;
 var LATENCY_TEST_POLL_INTERVAL_MS = 1e3;
 var COMPONENT_ACTION_RPC_TIMEOUT_MS = 15e3;
 var COMPONENT_ACTION_POLL_INTERVAL_MS = 1500;
@@ -3587,11 +3664,12 @@ var ForkopShellMethods = {
     });
     return { success: true };
   },
-  waitLatencyTestJob: async (jobId, startedAt = Date.now()) => {
+  waitLatencyTestJob: async (jobId, startedAt = Date.now(), timeoutMs = LATENCY_TEST_TIMEOUT_MS) => {
     const transientRpc = createTransientRpcGraceTracker(
       UI_ACTION_TRANSIENT_RPC_GRACE_MS
     );
-    while (Date.now() - startedAt < LATENCY_TEST_TIMEOUT_MS) {
+    const waitMs = Math.max(LATENCY_TEST_TIMEOUT_MS, Number(timeoutMs) || 0);
+    while (Date.now() - startedAt < waitMs) {
       if (!dashboardMounted && !diagnosticMounted) {
         await ForkopShellMethods.latencyTestCancel(jobId);
         return {
@@ -4437,6 +4515,44 @@ function getOutboundDisplayName(code, entry, link, outboundMetadata, preferMetad
   const metadataName = outboundMetadata?.names?.[code];
   return (preferMetadata ? metadataName : getProxyUrlName(link)) || (preferMetadata ? getProxyUrlName(link) : metadataName) || entry?.value?.name || code;
 }
+function xrayUrlTestMembers(node) {
+  const members = Array.isArray(node?.urlTestMembers) ? node.urlTestMembers : [];
+  return members.map((member) => ({
+    tag: String(member?.tag || "").trim(),
+    name: String(member?.name || "").trim(),
+    type: String(member?.type || "").trim(),
+    link: String(member?.link || "").trim(),
+    delay: Math.max(0, Number(member?.delay) || 0),
+    selected: member?.selected === true
+  })).filter((member) => member.tag || member.name);
+}
+function xrayUrlTestInfo(item, code, displayName) {
+  const members = xrayUrlTestMembers(item?.value);
+  if (!members.length) {
+    return void 0;
+  }
+  const outbounds = members.map((member) => ({
+    code: member.tag,
+    displayName: member.name || member.tag,
+    latency: member.delay,
+    type: dashboardClashType("", member.type) || protocolLabel(member.type),
+    selected: member.selected,
+    link: member.link,
+    canCopyLink: isCopyableProxyLink(member.link)
+  }));
+  const selected = outbounds.find((member) => member.selected);
+  return {
+    code,
+    displayName,
+    selectedCode: selected?.code,
+    selectedName: selected?.displayName,
+    profile: true,
+    xray: true,
+    url: String(item?.value?.urlTestUrl || "").trim() || "https://www.gstatic.com/generate_204",
+    interval: String(item?.value?.urlTestInterval || "").trim() || "3m",
+    outbounds
+  };
+}
 function buildUrlTestInfo({
   code,
   displayName,
@@ -4485,6 +4601,7 @@ function buildUrlTestInfo({
     displayName: groupCache?.displayName || displayName,
     selectedCode: selectedCode || void 0,
     selectedName: selectedName || void 0,
+    profile: groupCache?.profile === true ? true : void 0,
     url: groupCache?.url,
     interval: groupCache?.interval,
     tolerance: groupCache?.tolerance,
@@ -4697,7 +4814,7 @@ function dashboardOutboundLink(entry, manualLink, cacheLink) {
     return manualLink || String(entry.value.shareLink || "");
   return manualLink || cacheLink || "";
 }
-function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGroups = {}, priorityGroups = {}, cachedProxyLinks = /* @__PURE__ */ new Map(), probeDelays = {}, routingEngine = "sing-box", subscriptionServerTags = /* @__PURE__ */ new Set(), excludeKeys = {}) {
+function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGroups = {}, priorityGroups = {}, cachedProxyLinks = /* @__PURE__ */ new Map(), probeDelays = {}, routingEngine = "sing-box", subscriptionServerTags = /* @__PURE__ */ new Set(), excludeKeys = {}, subscriptionSources = {}) {
   const sectionName = section[".name"];
   const proxyByCode = getProxyEntryByCode(proxies);
   const selectorTag = getOutboundTagBySection(sectionName);
@@ -4707,7 +4824,7 @@ function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGro
   const urlTestConfigByCode = new Map(
     urlTestConfigs.map((config) => [config.code, config])
   );
-  const priorityConfigs = getPriorityConfigs(section);
+  const priorityConfigs = showUrlTest ? getPriorityConfigs(section) : [];
   const priorityConfigByCode = new Map(
     priorityConfigs.map((config) => [config.code, config])
   );
@@ -4740,13 +4857,13 @@ function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGro
     const item = proxyByCode.get(code);
     const urlTestConfig = urlTestConfigByCode.get(code);
     const priorityConfig = priorityConfigByCode.get(code);
-    if (!showUrlTest && (urlTestConfig || isUrlTestProxyEntry(item))) {
+    const fromXrayNode = Boolean(item?.value?.xrayNode);
+    if (!showUrlTest && !fromXrayNode && (urlTestConfig || isUrlTestProxyEntry(item))) {
       return [];
     }
     if (!item && !urlTestConfig && !priorityConfig) {
       return [];
     }
-    const fromXrayNode = Boolean(item?.value?.xrayNode);
     const manualLink = manualLinkByCode.get(code) || "";
     const link = dashboardOutboundLink(item, manualLink, cachedProxyLinks.get(code) || "");
     const nameLink = fromXrayNode && !manualLink ? "" : link;
@@ -4759,7 +4876,7 @@ function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGro
       outboundMetadata,
       fromXrayNode ? false : cachedProxyLinks.has(code)
     );
-    const isRuntimeUrlTest = isUrlTestProxyEntry(item);
+    const isRuntimeUrlTest = isUrlTestProxyEntry(item) && !fromXrayNode;
     const historyDelay = item?.value.history?.[0]?.delay || 0;
     const measured = openConnectMeasuredDelay(code, probeDelays);
     let latency = measured.used ? measured.delay : historyDelay;
@@ -4777,6 +4894,13 @@ function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGro
       outboundMetadata?.protocols?.[code]
     ) || "URLTest";
     const transport = item?.value.transport || transportFromShareLink(nameLink);
+    const memberProfile = isRuntimeUrlTest
+      ? commonMemberProfile(urltestGroups[code]?.outbounds, outboundMetadata, proxyByCode)
+      : fromXrayNode && String(baseLabel).toLowerCase() === "urltest"
+        ? xrayGroupMemberProfile(item)
+        : null;
+    const security = tunnelProtocol || priorityConfig ? "" : item?.value.security || securityFromShareLink(nameLink);
+    const mask = tunnelProtocol || priorityConfig ? "" : item?.value.mask || maskFromShareLink(nameLink);
     return [
       {
         code,
@@ -4784,16 +4908,19 @@ function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGro
         latency,
         probeState,
         type: tunnelProtocol ? baseLabel : protocolWithTransport(baseLabel, transport),
-        badges: outboundBadges(
-          baseLabel,
-          tunnelProtocol || (priorityConfig ? "" : transport),
-          tunnelProtocol || priorityConfig ? "" : item?.value.security || securityFromShareLink(nameLink),
-          tunnelProtocol || priorityConfig ? "" : item?.value.mask || maskFromShareLink(nameLink)
-        ),
+        badges: memberProfile
+          ? urlTestGroupBadges(memberProfile)
+          : outboundBadges(
+            baseLabel,
+            tunnelProtocol || (priorityConfig ? "" : transport),
+            security,
+            mask
+          ),
         selected: selector?.value?.now === code,
         link,
         canCopyLink,
         subscriptionServer: nodeSubscription && !urlTestConfig && !priorityConfig && !isRuntimeUrlTest,
+        subscriptionSourceIndex: Number(subscriptionSources[code]) || 0,
         excludeKey: outboundExcludeKey({
           section,
           code,
@@ -4801,7 +4928,7 @@ function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGro
           link,
           manualLink,
           subscriptionServer: nodeSubscription,
-          strategy: Boolean(urlTestConfig || priorityConfig || isRuntimeUrlTest || isXrayStrategyCode(code)),
+          strategy: Boolean(urlTestConfig || priorityConfig || isXrayStrategyCode(code)),
           cachedExcludeKey: fromXrayNode ? String(item?.value?.nodeExcludeKey || "") : excludeKeys?.[code]
         }),
         country: showDetectedCountries ? outboundMetadata?.countries?.[code] : void 0,
@@ -4816,7 +4943,7 @@ function buildProxyGroupOutbounds(section, proxies, outboundMetadata, urltestGro
           cachedProxyLinks,
           outboundMetadata,
           showDetectedCountries: urlTestConfig?.showDetectedCountries || showDetectedCountries
-        }) : void 0,
+        }) : xrayUrlTestInfo(item, code, displayName),
         balancerInfo: isXrayStrategyCode(code) && measuredBalancerKind(item) ? buildBalancerInfo({
           code,
           displayName,
@@ -5042,12 +5169,20 @@ function dashboardClashType(clashType, protocol) {
     "openvpn-client": "OpenVPN",
     direct: "Direct",
     freedom: "Direct",
+    wireguard: "WireGuard",
     socks: "SOCKS"
   };
   if (!key) {
     return type;
   }
-  return mapped[key] || type || "Socks";
+  return mapped[key] || protocolLabel(key) || type || "Socks";
+}
+function protocolLabel(protocol) {
+  const raw = String(protocol || "").trim();
+  if (!raw) {
+    return "";
+  }
+  return raw.replace(/(^|[\s_-])([a-z])/g, (_match, separator, letter) => `${separator}${letter.toUpperCase()}`);
 }
 function getOutboundMetadata(dashboardCache) {
   const metadata = dashboardCache?.outboundMetadata;
@@ -5057,7 +5192,9 @@ function getOutboundMetadata(dashboardCache) {
   return {
     names: objectMap(metadata.names),
     countries: objectMap(metadata.countries),
-    protocols: objectMap(metadata.protocols)
+    protocols: objectMap(metadata.protocols),
+    transports: objectMap(metadata.transports),
+    securities: objectMap(metadata.securities)
   };
 }
 function getCachedProxyLinks(dashboardCache) {
@@ -5070,6 +5207,21 @@ function getCachedProxyLinks(dashboardCache) {
 function getSubscriptionServerTags(dashboardCache) {
   const raw = dashboardCache?.subscriptionTags;
   return new Set(Array.isArray(raw) ? raw.map((tag) => String(tag || "").trim()).filter(Boolean) : []);
+}
+function getSubscriptionSources(dashboardCache) {
+  const raw = dashboardCache?.subscriptionSources;
+  const sources = {};
+  if (!raw || typeof raw !== "object") {
+    return sources;
+  }
+  Object.entries(raw).forEach(([tag, value]) => {
+    const index = Number(value);
+    const name = String(tag || "").trim();
+    if (name && Number.isInteger(index) && index > 0) {
+      sources[name] = index;
+    }
+  });
+  return sources;
 }
 function getExcludeKeys(dashboardCache) {
   const raw = dashboardCache?.excludeKeys;
@@ -5228,6 +5380,81 @@ function outboundBadges(protocol, transport, security, mask) {
   if (obfs && obfs.label.toLowerCase() !== String(security || "").toLowerCase()) {
     badges.push(obfs);
   }
+  return badges;
+}
+function normalizedSecurity(value) {
+  const key = String(value || "").trim().toLowerCase();
+  if (!key || key === "none" || key === "zero" || key === "auto") {
+    return "";
+  }
+  return key;
+}
+function memberConnectionProfile(code, outboundMetadata, proxyByCode) {
+  const entry = proxyByCode?.get?.(code);
+  const protocol = String(outboundMetadata?.protocols?.[code] || entry?.value?.type || "").trim().toLowerCase();
+  if (!protocol || protocol === "urltest" || protocol === "selector") {
+    return null;
+  }
+  return {
+    protocol,
+    transport: normalizeTransport(outboundMetadata?.transports?.[code] || entry?.value?.transport || ""),
+    security: normalizedSecurity(outboundMetadata?.securities?.[code] || entry?.value?.security || ""),
+    mask: String(entry?.value?.mask || "").trim().toLowerCase()
+  };
+}
+function commonMemberProfile(memberTags, outboundMetadata, proxyByCode) {
+  const tags = Array.isArray(memberTags) ? memberTags.map((tag) => String(tag || "").trim()).filter(Boolean) : [];
+  if (!tags.length) {
+    return null;
+  }
+  let common = null;
+  for (let index = 0; index < tags.length; index += 1) {
+    const profile = memberConnectionProfile(tags[index], outboundMetadata, proxyByCode);
+    if (!profile) {
+      return null;
+    }
+    if (!common) {
+      common = profile;
+      continue;
+    }
+    if (common.protocol !== profile.protocol || common.transport !== profile.transport || common.security !== profile.security) {
+      return null;
+    }
+    if (common.mask !== profile.mask) {
+      common = { ...common, mask: "" };
+    }
+  }
+  return common;
+}
+function xrayGroupMemberProfile(item) {
+  const protocol = String(item?.value?.groupProtocol || "").trim().toLowerCase();
+  if (!protocol) {
+    return null;
+  }
+  return {
+    protocol,
+    transport: normalizeTransport(item.value.groupNetwork || ""),
+    security: normalizedSecurity(item.value.groupSecurity || ""),
+    mask: String(item.value.groupMask || "").trim().toLowerCase()
+  };
+}
+function urlTestGroupBadges(memberProfile) {
+  const badges = [];
+  const urltest = badgeItem("protocol", "URLTest");
+  if (urltest) {
+    badges.push(urltest);
+  }
+  if (!memberProfile) {
+    return badges;
+  }
+  outboundBadges(
+    dashboardClashType("", memberProfile.protocol),
+    memberProfile.transport,
+    memberProfile.security,
+    memberProfile.mask
+  ).forEach((badge) => {
+    badges.push(badge);
+  });
   return badges;
 }
 function renderOutboundBadges(outbound) {
@@ -5531,6 +5758,7 @@ async function setXraySectionPower(section, mode) {
   if (!sectionName || xrayPower.running || section?.proxyCore !== "xray") {
     return;
   }
+  xrayStoppedEpoch += 1;
   xrayPower.running = sectionPowerKey(sectionName);
   xrayPower.failed = "";
   xrayPower.reason = "";
@@ -5617,12 +5845,19 @@ function canRestartXrayOutbound(outbound) {
   if (String(outbound?.proxyCore || "").toLowerCase() !== "xray") {
     return false;
   }
-  if (outbound?.urlTestInfo || outbound?.priorityInfo) {
+  if (outbound?.priorityInfo) {
+    return false;
+  }
+  if (outbound?.urlTestInfo?.xray) {
+    return true;
+  }
+  if (outbound?.urlTestInfo) {
     return false;
   }
   const head = String(outbound?.type || "").toLowerCase().split("·")[0].trim();
   return head === "vless" || head === "vmess" || head === "trojan" || head === "shadowsocks" || head === "wireguard" || head === "socks" || head === "hysteria2" || head === "hysteria";
 }
+var xrayStoppedEpoch = 0;
 var xrayPower = {
   running: "",
   failed: "",
@@ -5670,7 +5905,13 @@ function rememberXrayStopped(response) {
   if (xrayPower.running) {
     return;
   }
+  if (!response || response.success === false) {
+    return;
+  }
   const payload = xrayRestartPayload(response);
+  if (!Array.isArray(payload.tags)) {
+    return;
+  }
   const next = {};
   const tags = Array.isArray(payload.tags) ? payload.tags : [];
   tags.forEach((tag) => {
@@ -5687,6 +5928,7 @@ async function restartXrayOutbound(outbound) {
     return;
   }
   const code = outbound.code;
+  xrayStoppedEpoch += 1;
   xrayPower.running = code;
   xrayPower.failed = "";
   xrayPower.reason = "";
@@ -5720,6 +5962,9 @@ function clashProtocolType(protocol, kind) {
   }
   if (value === "auto") {
     return "Auto";
+  }
+  if (value === "urltest") {
+    return "URLTest";
   }
   if (value === "leastping") {
     return "Least ping";
@@ -5777,6 +6022,13 @@ function mergeXrayNodesIntoClashProxies(proxies, configSections, xrayPayload) {
         transport: normalizeTransport(node.network),
         security: String(node.security || ""),
         mask: String(node.mask || ""),
+        groupProtocol: String(node.groupProtocol || ""),
+        groupNetwork: String(node.groupNetwork || ""),
+        groupSecurity: String(node.groupSecurity || ""),
+        groupMask: String(node.groupMask || ""),
+        urlTestMembers: xrayUrlTestMembers(node),
+        urlTestUrl: String(node.urlTestUrl || ""),
+        urlTestInterval: String(node.urlTestInterval || ""),
         history: probed ? [{ time: (/* @__PURE__ */ new Date()).toISOString(), delay }] : next[proxyCode]?.history || [],
         probeState: probed ? delay > 0 ? "alive" : "dead" : "",
         now: measured && activeTag && memberTags.includes(activeTag) ? activeTag : void 0,
@@ -5919,6 +6171,7 @@ function keepOpenConnectDelays(sections) {
 }
 async function getDashboardSections(options = {}) {
   const includeSubscriptionCopyState = options.includeSubscriptionCopyState ?? true;
+  const stoppedEpoch = xrayStoppedEpoch;
   const configSections = hydrateConfigSections(await getConfigSections());
   await loadExclusionState();
   const [clashProxies, xrayNodes, xrayStopped] = await Promise.all([
@@ -5926,7 +6179,9 @@ async function getDashboardSections(options = {}) {
     ForkopShellMethods.getXrayNodes?.() ?? Promise.resolve({ success: true, data: { nodes: {}, selected: {} } }),
     ForkopShellMethods.getXrayStoppedOutbounds?.() ?? Promise.resolve({ success: true, data: { tags: [] } })
   ]);
-  rememberXrayStopped(xrayStopped);
+  if (stoppedEpoch === xrayStoppedEpoch) {
+    rememberXrayStopped(xrayStopped);
+  }
   const mergedProxies = mergeXrayNodesIntoClashProxies(
     clashProxies.success ? clashProxies.data?.proxies || {} : {},
     configSections,
@@ -5989,6 +6244,7 @@ async function getDashboardSections(options = {}) {
         ) : void 0;
         const cachedProxyLinks = includeSubscriptionCopyState ? getCachedProxyLinks(dashboardCache) : /* @__PURE__ */ new Map();
         const subscriptionServerTags = getSubscriptionServerTags(dashboardCache);
+        const subscriptionSources = getSubscriptionSources(dashboardCache);
         const excludeKeys = getExcludeKeys(dashboardCache);
         const urltestGroups = getUrlTestGroups(dashboardCache);
         const priorityGroups = getPriorityGroups(dashboardCache);
@@ -6002,7 +6258,8 @@ async function getDashboardSections(options = {}) {
           probeDelays,
           routingEngine,
           subscriptionServerTags,
-          excludeKeys
+          excludeKeys,
+          subscriptionSources
         );
         const subscriptionExcluded = normalizeExcludedEntries(section.subscription_excluded);
         releaseExcludedOverride(sectionName, subscriptionExcluded);
@@ -7929,7 +8186,11 @@ async function followLatencyTestState(state) {
   }
   try {
     if (state.running) {
-      await ForkopShellMethods.waitLatencyTestJob(jobId);
+      await ForkopShellMethods.waitLatencyTestJob(
+        jobId,
+        Date.now(),
+        latencyTestWaitMs(state.latency_type, state.tag)
+      );
     }
     await completeLatencyTestJob(jobId, sectionName);
   } catch (error) {
@@ -8556,6 +8817,30 @@ function applyLatencyProbeToSection(sectionName, tag, delay, alive) {
     }
   });
 }
+function latencyListCount(tag) {
+  const values = Array.isArray(tag) ? tag : (() => {
+    if (typeof tag !== "string" || tag === "") {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(tag);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+  return values.filter((item) => typeof item === "string" && item.length > 0).length;
+}
+function latencyTestWaitMs(latencyType, tag) {
+  if (latencyType !== "proxy_list") {
+    return LATENCY_TEST_TIMEOUT_MS;
+  }
+  const count = latencyListCount(tag);
+  if (count <= 0) {
+    return LATENCY_TEST_TIMEOUT_MS;
+  }
+  return count * LATENCY_LIST_PROBE_MS + LATENCY_LIST_WAIT_MARGIN_MS;
+}
 async function handleTestLatency(latencyType, sectionName, tag, timeout) {
   if (store.get().sectionsWidget.latencyFetchingSections[sectionName]) {
     return;
@@ -8586,7 +8871,7 @@ async function handleTestLatency(latencyType, sectionName, tag, timeout) {
     }
     followedLatencyJobs.add(jobId);
     ownsJobFollow = true;
-    await ForkopShellMethods.waitLatencyTestJob(jobId);
+    await ForkopShellMethods.waitLatencyTestJob(jobId, Date.now(), latencyTestWaitMs(latencyType, tag));
     await completeLatencyTestJob(jobId, sectionName);
     completed = true;
   } catch (error) {
@@ -8723,25 +9008,33 @@ function renderUrlTestCopyButton(title, onClick) {
     renderCopyIcon24()
   );
 }
+function urlTestDetailFields(info) {
+  const selectedMember = (info.outbounds || []).find((member) => member.selected);
+  const fields = [];
+  if (!info.xray || selectedMember) {
+    fields.push({
+      label: _("Selected"),
+      children: [renderUrlTestSelectedValue(info)]
+    });
+  }
+  fields.push({ label: _("Testing URL"), children: [renderDetailsUrl(info.url)] });
+  fields.push({ label: _("Interval"), value: info.interval });
+  if (!info.xray) {
+    fields.push({ label: _("Tolerance"), value: info.tolerance });
+    fields.push({ label: _("Idle timeout"), value: info.idleTimeout });
+    fields.push({
+      label: _("Interrupt connections"),
+      value: info.interruptExistConnections
+    });
+  }
+  return fields;
+}
 function renderUrlTestInfoModal(outbound) {
   const info = outbound.urlTestInfo;
   if (!info) {
     return E("div", {}, _("URLTest details are unavailable"));
   }
-  const fields = [
-    {
-      label: _("Selected"),
-      children: [renderUrlTestSelectedValue(info)]
-    },
-    { label: _("Testing URL"), children: [renderDetailsUrl(info.url)] },
-    { label: _("Interval"), value: info.interval },
-    { label: _("Tolerance"), value: info.tolerance },
-    { label: _("Idle timeout"), value: info.idleTimeout },
-    {
-      label: _("Interrupt connections"),
-      value: info.interruptExistConnections
-    }
-  ];
+  const fields = urlTestDetailFields(info);
   return E("div", { class: "fkp_dashboard-page__urltest-details" }, [
     E(
       "dl",
@@ -10042,6 +10335,28 @@ var styles = `
     grid-gap: 10px;
 }
 
+.fkp_dashboard-page__subscription-group-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.2;
+    cursor: pointer;
+    user-select: none;
+}
+
+.fkp_dashboard-page__subscription-group-toggle input {
+    margin: 0;
+}
+
+.fkp_dashboard-page__subscription-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 5px;
+}
+
 .fkp_dashboard-page__subscription-meta {
     --subscription-meta-action-size: 28px;
     --subscription-meta-action-gap: 6px;
@@ -10426,28 +10741,36 @@ var styles = `
 
 .fkp_dashboard-page__outbound-grid__item__latency--empty {
     color: var(--primary-color-low, lightgray);
-    flex: 0 0 auto;
+    flex: 0 0 8em;
+    width: 8em;
+    text-align: right;
     white-space: nowrap;
     margin-left: auto;
 }
 
 .fkp_dashboard-page__outbound-grid__item__latency--green {
     color: var(--success-color-medium, green);
-    flex: 0 0 auto;
+    flex: 0 0 8em;
+    width: 8em;
+    text-align: right;
     white-space: nowrap;
     margin-left: auto;
 }
 
 .fkp_dashboard-page__outbound-grid__item__latency--yellow {
     color: var(--warn-color-medium, orange);
-    flex: 0 0 auto;
+    flex: 0 0 8em;
+    width: 8em;
+    text-align: right;
     white-space: nowrap;
     margin-left: auto;
 }
 
 .fkp_dashboard-page__outbound-grid__item__latency--red {
     color: var(--error-color-medium, red);
-    flex: 0 0 auto;
+    flex: 0 0 8em;
+    width: 8em;
+    text-align: right;
     white-space: nowrap;
     margin-left: auto;
 }

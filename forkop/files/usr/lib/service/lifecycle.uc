@@ -108,6 +108,7 @@ const PRIORITY_UC = LIB_DIR + "/singbox/priority.uc";
 const DNS_FAILOVER_UC = LIB_DIR + "/singbox/dns_failover.uc";
 const SINGBOX_IDLE_UC = LIB_DIR + "/singbox/idle.uc";
 const SUBSCRIPTION_CACHE_UC = LIB_DIR + "/subscription/cache.uc";
+const DASHBOARD_GROUPS_UC = LIB_DIR + "/subscription/dashboard_groups.uc";
 const UPDATES_UC = LIB_DIR + "/components/updates.uc";
 const SLOTS_UC = LIB_DIR + "/config/slots.uc";
 const STATE_UC = LIB_DIR + "/service/state.uc";
@@ -766,6 +767,11 @@ function singbox_init_config() {
     return 0;
 }
 
+function refresh_subscription_groups() {
+    if (!module_success(DASHBOARD_GROUPS_UC, [ "refresh" ]))
+        log_message("Failed to sort subscription servers on the dashboard; continuing", "warn");
+}
+
 function xray_init_config() {
     if (fs.stat(XRAY_UC) == null)
         return 0;
@@ -900,6 +906,8 @@ function start_main() {
         if (status != 0)
             log_message("Failed to update nftables runtime sets; continuing with the existing table", "warn");
     }
+
+    refresh_subscription_groups();
 
     status = refresh_cron();
     if (status != 0) {
@@ -1549,6 +1557,13 @@ function reload(reason) {
         let sing_box_pid_result = module_capture(STATE_UC, [ "sing-box-service-runtime-pid" ]);
         let sing_box_pid_before = sing_box_pid_result.status == 0 ? trim(sing_box_pid_result.output) : "";
         nft_populate_enabled = plan.needs_nft_rebuild == 1 ? 1 : 0;
+        if (subscription_caches_prepared != "1") {
+            status = prepare_subscription_caches("runtime");
+            if (status != 0) {
+                log_message("Subscription caches are not ready. Aborted.", "fatal");
+                return abort_reload(status, true);
+            }
+        }
         status = xray_init_config();
         if (status != 0)
             return abort_reload(status, true);
@@ -1577,6 +1592,7 @@ function reload(reason) {
             if (status != 0)
                 log_message("Failed to update nftables runtime sets after Xray reload; continuing with the existing table", "warn");
         }
+        refresh_subscription_groups();
         status = module_status(STATE_UC, [
             "wait-forkop-stable-start",
             RT_TABLE_NAME,

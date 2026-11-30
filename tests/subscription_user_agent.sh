@@ -40,6 +40,13 @@ preferred_candidates="$(printf '%s\n%s\n%s\n%s\n%s\n%s' \
   v2rayN \
   v2rayNG \
   Clash.Meta)"
+xray_candidates="$(printf '%s\n%s\n%s\n%s\n%s\n%s' \
+  Happ \
+  "$default_ua" \
+  v2rayN \
+  v2rayNG \
+  Mihomo \
+  Clash.Meta)"
 
 cache_ucode() {
   ucode -L "$FORKOP_LIB" "$CACHE_UC" "$@"
@@ -56,6 +63,9 @@ assert_file "$WORK_DIR/unsupported-preferred.txt" "$default_candidates"
 
 cache_ucode write-user-agent-candidates "$WORK_DIR/custom.txt" "Custom/1.0" Hiddify "$default_ua"
 assert_file "$WORK_DIR/custom.txt" "Custom/1.0"
+
+cache_ucode write-user-agent-candidates "$WORK_DIR/xray.txt" "" "" "$default_ua" xray
+assert_file "$WORK_DIR/xray.txt" "$xray_candidates"
 
 cache_ucode user-agent-matches-config "" "$default_ua" "$default_ua" >/dev/null ||
   fail "default UA should match automatic config"

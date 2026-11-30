@@ -832,7 +832,7 @@ function apply_tcp_finalmask(outbound, spec) {
     if (spec.enabled != true)
         return outbound;
     let proto = lc(as_string(outbound.protocol || ""));
-    if (proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "hysteria")
+    if (proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "hysteria" || proto == "loopback")
         return outbound;
     if (outbound_is_xdrive(outbound))
         return outbound;
