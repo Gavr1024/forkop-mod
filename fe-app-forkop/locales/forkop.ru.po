@@ -1487,6 +1487,12 @@ msgstr "Исключите трафик протокола NTP из туннел
 msgid "Exclude servers"
 msgstr "Исключить серверы"
 
+msgid "Exclude every server whose name contains this text. Letter case does not matter."
+msgstr "Исключить все серверы, в названии которых есть этот текст. Регистр не важен."
+
+msgid "Name contains"
+msgstr "Содержит в имени"
+
 msgid "Exclude servers with one of the selected protocols from this level."
 msgstr "Исключить из этого уровня серверы с одним из выбранных протоколов."
 
@@ -2200,6 +2206,39 @@ msgstr "Стратегия NFQWS не может быть пустой"
 
 msgid "NFQWS2 Strategy"
 msgstr "Стратегия NFQWS2"
+
+msgid "Ready strategies"
+msgstr "Готовые стратегии"
+
+msgid "Custom strategy"
+msgstr "Своя стратегия"
+
+msgid "Generate a strategy"
+msgstr "Сгенерировать стратегию"
+
+msgid "Forkop standard"
+msgstr "Стандарт Forkop"
+
+msgid "TLS fake and multidisorder"
+msgstr "TLS fake и multidisorder"
+
+msgid "TLS multidisorder only"
+msgstr "TLS только multidisorder"
+
+msgid "TLS multisplit only"
+msgstr "TLS только multisplit"
+
+msgid "TLS fake with repeats"
+msgstr "TLS fake с повторами"
+
+msgid "TLS fake with seq shift"
+msgstr "TLS fake со сдвигом seq"
+
+msgid "HTTP and TLS"
+msgstr "HTTP и TLS"
+
+msgid "TLS and QUIC"
+msgstr "TLS и QUIC"
 
 msgid "NFQWS2 strategy cannot be empty"
 msgstr "Стратегия NFQWS2 не может быть пустой"
