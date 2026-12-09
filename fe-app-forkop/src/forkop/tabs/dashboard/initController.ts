@@ -568,6 +568,9 @@ async function connectToClashSockets(dataUpdatesId: number) {
         'connectToClashSockets - traffic: failed to connect to',
         getClashWsUrl(),
       );
+      if (getDashboardRoutingEngine() === 'xray') {
+        return;
+      }
       store.set({
         bandwidthWidget: {
           loading: false,
@@ -625,6 +628,9 @@ async function connectToClashSockets(dataUpdatesId: number) {
         'connectToClashSockets - connections: failed to connect to',
         getClashWsUrl(),
       );
+      if (getDashboardRoutingEngine() === 'xray') {
+        return;
+      }
       store.set({
         trafficTotalWidget: {
           loading: false,

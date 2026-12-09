@@ -3698,6 +3698,12 @@ msgstr "sing-box outbound для Zapret настроен"
 msgid "Zapret sing-box outbound is not configured"
 msgstr "sing-box outbound для Zapret не настроен"
 
+msgid "Zapret Xray outbound is configured"
+msgstr "Xray outbound для Zapret настроен"
+
+msgid "Zapret Xray outbound is not configured"
+msgstr "Xray outbound для Zapret не настроен"
+
 msgid "Zapret2 hostlist templates are not supported here because Forkop does not expand them for per-rule NFQWS2 strategies."
 msgstr "Шаблоны hostlist Zapret2 здесь не поддерживаются, потому что Forkop не разворачивает их для per-rule стратегий NFQWS2."
 
@@ -3718,6 +3724,12 @@ msgstr "sing-box outbound для Zapret2 настроен"
 
 msgid "Zapret2 sing-box outbound is not configured"
 msgstr "sing-box outbound для Zapret2 не настроен"
+
+msgid "Zapret2 Xray outbound is configured"
+msgstr "Xray outbound для Zapret2 настроен"
+
+msgid "Zapret2 Xray outbound is not configured"
+msgstr "Xray outbound для Zapret2 не настроен"
 
 msgid "Fragment direct connections"
 msgstr "Фрагментировать прямые подключения"

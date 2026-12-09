@@ -3688,7 +3688,8 @@ function add_connection_subscriptions(config, state, section, taken, selector_ta
 
 function add_interface_connection_outbound(config, state, section, interface_index, interface_name, taken, selector_tags, urltest_candidate_tags) {
     let exclude_key = "iface:" + as_string(interface_name);
-    if (connections.outbound_key_excluded(section, exclude_key))
+    if (connections.outbound_key_excluded(section, exclude_key) ||
+        connections.display_name_excluded(section, interface_name))
         return;
     let section_name = section[".name"];
     let tag_name = connection_item_tag(section_name, "interface", interface_index);
@@ -4198,14 +4199,15 @@ function add_openconnect_connection(config, state, section, taken, selector_tags
     let index = 0;
     for (let client in connections.openconnect_clients(section)) {
         let exclude_key = "openconnect:" + as_string(client[".name"] || "");
-        if (connections.outbound_key_excluded(section, exclude_key))
+        let label = trim(option(client, "name", ""));
+        if (connections.outbound_key_excluded(section, exclude_key) ||
+            connections.display_name_excluded(section, label))
             continue;
         index++;
         let server = trim(option(client, "server", ""));
         if (server == "")
             continue;
 
-        let label = trim(option(client, "name", ""));
         if (label == "")
             label = "OpenConnect " + index;
         let tag_name = unique_tag(section[".name"] + "-openconnect-" + index, taken);
@@ -4913,7 +4915,9 @@ function openvpn_apply_detour(config, section, taken, endpoint, label) {
 
 
 function add_manual_proxy_link(config, state, section, manual_index, link, taken, selector_tags, urltest_candidate_tags) {
-    if (connections.outbound_key_excluded(section, "link:" + as_string(link)))
+    let early_name = url_fragment(link);
+    if (connections.outbound_key_excluded(section, "link:" + as_string(link)) ||
+        connections.display_name_excluded(section, early_name))
         return "";
     let section_name = section[".name"];
     let tag_name = outbound_tag(section_name + "-" + manual_index);
@@ -4937,6 +4941,8 @@ function add_manual_proxy_link(config, state, section, manual_index, link, taken
             protocol_name = url_scheme(link) == "warp" ? "WARP" : (type(endpoint.amnezia) == "object" ? "AmneziaWG" : "WireGuard");
         if (wireguard_conf_text(link) != "" && url_scheme(link) == "" && type(endpoint.peers) == "array" && length(endpoint.peers) > 0)
             display_name = as_string(endpoint.peers[0].address) + ":" + endpoint.peers[0].port;
+        if (display_name != tag_name && connections.display_name_excluded(section, display_name))
+            return "";
         if (type(config.endpoints) != "array")
             config.endpoints = [];
         push(config.endpoints, endpoint);
@@ -5064,7 +5070,9 @@ function add_warp_profiles(config, state, section, taken, selector_tags, urltest
     let n = 0;
     for (let client in connections.warp_clients(section)) {
         let exclude_key = "warp:" + as_string(client[".name"] || "");
-        if (connections.outbound_key_excluded(section, exclude_key))
+        let label = trim(option(client, "name", ""));
+        if (connections.outbound_key_excluded(section, exclude_key) ||
+            connections.display_name_excluded(section, label))
             continue;
         n++;
         let private_key = trim(option(client, "private_key", ""));
@@ -5082,7 +5090,6 @@ function add_warp_profiles(config, state, section, taken, selector_tags, urltest
         let v6 = trim(option(client, "address_v6", ""));
         if (v6 != "" && !bool_option(client, "ipv4_only", false))
             push(addresses, index(v6, "/") < 0 ? v6 + "/128" : v6);
-        let label = trim(option(client, "name", ""));
         if (label == "")
             label = "WARP " + n;
         let tag_name = unique_tag(section_name + "-warp-" + n, taken);
@@ -5145,10 +5152,11 @@ function add_masque_profiles(config, state, section, taken, selector_tags, urlte
     let n = 0;
     for (let client in clients) {
         let exclude_key = "masque:" + as_string(client[".name"] || "");
-        if (connections.outbound_key_excluded(section, exclude_key))
+        let label = trim(option(client, "name", ""));
+        if (connections.outbound_key_excluded(section, exclude_key) ||
+            connections.display_name_excluded(section, label))
             continue;
         n++;
-        let label = trim(option(client, "name", ""));
         if (label == "")
             label = "WARP MASQUE " + n;
         let tag_name = unique_tag(section_name + "-masque-" + n, taken);
@@ -5257,10 +5265,11 @@ function add_openvpn_connection(config, state, section, taken, selector_tags, ur
     let index = 0;
     for (let client in connections.openvpn_clients(section)) {
         let exclude_key = "openvpn:" + as_string(client[".name"] || "");
-        if (connections.outbound_key_excluded(section, exclude_key))
+        let label = trim(option(client, "name", ""));
+        if (connections.outbound_key_excluded(section, exclude_key) ||
+            connections.display_name_excluded(section, label))
             continue;
         index++;
-        let label = trim(option(client, "name", ""));
         if (label == "")
             label = "OpenVPN " + index;
         let endpoint = openvpn_endpoint_from_client(client);
@@ -5333,6 +5342,8 @@ function prepare_json_connection_outbounds(section, taken) {
             runtime_generate_unsupported("JSON outbound is invalid");
 
         let display_name = trim(as_string(outbound.tag || ""));
+        if (connections.display_name_excluded(section, display_name))
+            continue;
         let legacy_tag = connection_item_tag(section[".name"], "json", i + 1);
         let base = display_name != "" ? display_name : legacy_tag;
         let tag_name = unique_tag(base, taken);

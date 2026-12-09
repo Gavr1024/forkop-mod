@@ -46,6 +46,10 @@ export async function runZapret2Check() {
   const unexpectedRuntime =
     !hasZapret2Rules && (runningProcesses > 0 || supervisorProcesses > 0);
   const outboundsConfigured = Boolean(data.outbounds_configured);
+  const xrayPlane = data.routing_plane === 'xray';
+  const outboundReady = xrayPlane
+    ? outboundsConfigured && Boolean(data.routes_configured)
+    : outboundsConfigured;
   const standaloneServiceEnabled = Boolean(data.standalone_service_enabled);
   const standaloneServiceRunning = Boolean(data.standalone_service_running);
   const standaloneConflict = hasZapret2Rules && standaloneServiceRunning;
@@ -101,10 +105,14 @@ export async function runZapret2Check() {
       value: `${Number(data.queue_base || 0)}-${Number(data.queue_range_end || 0)}`,
     },
     {
-      state: !hasZapret2Rules || outboundsConfigured ? 'success' : 'error',
-      key: outboundsConfigured
-        ? _('Zapret2 sing-box outbound is configured')
-        : _('Zapret2 sing-box outbound is not configured'),
+      state: !hasZapret2Rules || outboundReady ? 'success' : 'error',
+      key: xrayPlane
+        ? outboundReady
+          ? _('Zapret2 Xray outbound is configured')
+          : _('Zapret2 Xray outbound is not configured')
+        : outboundsConfigured
+          ? _('Zapret2 sing-box outbound is configured')
+          : _('Zapret2 sing-box outbound is not configured'),
       value: '',
     },
     {

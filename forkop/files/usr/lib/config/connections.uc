@@ -838,6 +838,25 @@ function outbound_key_excluded(section, key) {
     return false;
 }
 
+function name_pattern_needle(key) {
+    key = excluded_trim(key);
+    if (length(key) < 6 || substr(key, 0, 5) != "name:")
+        return "";
+    return excluded_trim(substr(key, 5));
+}
+
+function display_name_excluded(section, display_name) {
+    display_name = lc(excluded_trim(display_name));
+    if (display_name == "")
+        return false;
+    for (let entry in excluded_outbound_entries(section)) {
+        let needle = lc(name_pattern_needle(entry.key));
+        if (needle != "" && index(display_name, needle) >= 0)
+            return true;
+    }
+    return false;
+}
+
 function outbound_excluded_signature(section) {
     let keys = [];
     for (let entry in excluded_outbound_entries(section))
@@ -849,7 +868,8 @@ function subscription_name_excluded(section, display_name) {
     display_name = excluded_trim(display_name);
     if (display_name == "")
         return false;
-    return outbound_key_excluded(section, "sub:" + display_name);
+    return outbound_key_excluded(section, "sub:" + display_name) ||
+        display_name_excluded(section, display_name);
 }
 
 function subscription_user_agent(section, value) {
@@ -1317,6 +1337,7 @@ return {
     subscription_excluded_names,
     subscription_name_excluded,
     outbound_key_excluded,
+    display_name_excluded,
     outbound_excluded_signature,
     json_exclude_key,
     xdrive_exclude_key,

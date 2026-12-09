@@ -343,7 +343,9 @@ function add_warp_clients(config, taken, section, tags, display_names, exclude_k
     let n = 0;
     for (let client in connections.warp_clients(section)) {
         let exclude_key = "warp:" + as_string(client[".name"] || "");
-        if (connections.outbound_key_excluded(section, exclude_key))
+        let label = trim(option(client, "name", ""));
+        if (connections.outbound_key_excluded(section, exclude_key) ||
+            connections.display_name_excluded(section, label))
             continue;
         n++;
         let private_key = trim(option(client, "private_key", ""));
@@ -360,7 +362,6 @@ function add_warp_clients(config, taken, section, tags, display_names, exclude_k
         let v6 = trim(option(client, "address_v6", ""));
         if (v6 != "" && !bool_option(client, "ipv4_only", false))
             push(addresses, index(v6, "/") < 0 ? v6 + "/128" : v6);
-        let label = trim(option(client, "name", ""));
         if (label == "")
             label = "WARP " + n;
         let tag = unique_tag(section_name + "-warp-" + n, taken);
@@ -399,9 +400,10 @@ function add_manual_links(config, taken, section, tags, display_names, exclude_k
     let links = connections.connection_urls(section);
     for (let i = 0; i < length(links); i++) {
         let exclude_key = "link:" + as_string(links[i]);
-        if (connections.outbound_key_excluded(section, exclude_key))
-            continue;
         let raw = prepare_share_link(links[i]);
+        if (connections.outbound_key_excluded(section, exclude_key) ||
+            connections.display_name_excluded(section, trim(runtime_url.fragment(raw))))
+            continue;
         let scheme = lc(share_link_scheme(raw));
         if (scheme == "warp") {
             let tag = add_warp_link(config, taken, section, raw, display_names);
@@ -433,6 +435,8 @@ function add_manual_links(config, taken, section, tags, display_names, exclude_k
         }
         if (lc(as_string(ir.type || "")) == "hysteria2" && type(ir.obfs) == "object" && as_string(object_or_empty(ir.obfs).type || "") != "" && as_string(ir.obfs.type) != "none")
             warn("xray: Hysteria2 '" + as_string(ir.tag || "") + "' in section '" + section_name + "' uses " + as_string(ir.obfs.type) + " via FinalMask\n");
+        if (connections.display_name_excluded(section, trim(as_string(ir.remark || ir.tag || ""))))
+            continue;
         let tag_base = as_string(ir.tag || (section_name + "-" + (i + 1)));
         let tag = add_converted(config, taken, ir, tag_base, display_names, ir.tag || ir.remark, section_mux_spec(section));
         if (tag != "") {
@@ -459,6 +463,8 @@ function add_json_outbounds(config, taken, section, tags, display_names, exclude
         if (type(parsed) != "object") {
             generate_fail("xray JSON outbound is invalid in section " + section_name);
         }
+        if (connections.display_name_excluded(section, trim(as_string(parsed.tag || ""))))
+            continue;
         let tag_base = as_string(parsed.tag || (section_name + "-json-" + (i + 1)));
         let tag = add_converted(config, taken, parsed, tag_base, display_names, parsed.tag, section_mux_spec(section));
         if (tag != "") {
@@ -484,6 +490,8 @@ function add_xdrive_outbounds(config, taken, section, tags, display_names, exclu
             continue;
         }
         let label = trim(as_string(parsed.name || ""));
+        if (connections.display_name_excluded(section, label))
+            continue;
         if (label == "")
             label = "XDRIVE " + (i + 1);
         let tag = unique_tag(label, taken);
@@ -585,7 +593,8 @@ function add_interfaces(config, taken, section, tags, display_names, exclude_key
         if (iface == "")
             continue;
         let exclude_key = "iface:" + iface;
-        if (connections.outbound_key_excluded(section, exclude_key))
+        if (connections.outbound_key_excluded(section, exclude_key) ||
+            connections.display_name_excluded(section, iface))
             continue;
         let tag_base = section_name + "-iface-" + (i + 1);
         let tag = unique_tag(tag_base, taken);
@@ -2623,8 +2632,8 @@ function primary_dns_config(sections) {
         serveExpiredTTL: dns_cache_ttl(),
         timeoutMs: 2000,
         fakedns: [
-            { ipPool: xray_constants.FAKEIP_INET4_RANGE, poolSize: 65535 },
-            { ipPool: xray_constants.FAKEIP_INET6_RANGE, poolSize: 65535 }
+            { ipPool: xray_constants.FAKEIP_INET4_POOL, poolSize: 65535 },
+            { ipPool: xray_constants.FAKEIP_INET6_ISSUED, poolSize: 65535 }
         ]
     };
 }
@@ -3000,7 +3009,11 @@ function emit_source_catch(config, target, sources) {
     // Otherwise the section would dial 198.18 and the connection breaks.
     push_tproxy_rule(config, { outboundTag: xray_constants.BLACKHOLE_TAG }, {
         source: sources,
-        ip: [ xray_constants.FAKEIP_INET4_RANGE, xray_constants.FAKEIP_INET6_RANGE ]
+        ip: [
+            xray_constants.FAKEIP_INET4_RANGE,
+            xray_constants.FAKEIP_INET6_RANGE,
+            xray_constants.FAKEIP_INET6_ISSUED
+        ]
     });
     push_tproxy_rule(config, target, { source: sources });
 }
@@ -3442,7 +3455,11 @@ function apply_primary_tproxy_routes(config, xray_sections) {
     push(config.routing.rules, {
         type: "field",
         inboundTag: tproxy_inbound_tags(),
-        ip: [ xray_constants.FAKEIP_INET4_RANGE, xray_constants.FAKEIP_INET6_RANGE ],
+        ip: [
+            xray_constants.FAKEIP_INET4_RANGE,
+            xray_constants.FAKEIP_INET6_RANGE,
+            xray_constants.FAKEIP_INET6_ISSUED
+        ],
         outboundTag: xray_constants.BLACKHOLE_TAG
     });
 

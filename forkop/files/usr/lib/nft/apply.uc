@@ -601,18 +601,63 @@ function nft_insert_rule(table, chain, args) {
     return run_nft(command, "insert rule " + as_string(chain));
 }
 
+function nft_add_issued_fakeip6_marks(table, chain, fakeip_mark, prefix) {
+    if (!engine.is_xray_primary())
+        return true;
+    let range = xray_constants.FAKEIP_INET6_ISSUED;
+    let tcp = [];
+    let udp = [];
+    for (let part in prefix) {
+        push(tcp, part);
+        push(udp, part);
+    }
+    push(tcp, "ip6");
+    push(tcp, "daddr");
+    push(tcp, range);
+    push(tcp, "meta");
+    push(tcp, "l4proto");
+    push(tcp, "tcp");
+    push(tcp, "meta");
+    push(tcp, "mark");
+    push(tcp, "set");
+    push(tcp, fakeip_mark);
+    push(tcp, "counter");
+    push(udp, "ip6");
+    push(udp, "daddr");
+    push(udp, range);
+    push(udp, "meta");
+    push(udp, "l4proto");
+    push(udp, "udp");
+    push(udp, "meta");
+    push(udp, "mark");
+    push(udp, "set");
+    push(udp, fakeip_mark);
+    push(udp, "counter");
+    return nft_add_rule(table, chain, tcp) && nft_add_rule(table, chain, udp);
+}
+
 function nft_install_xray_fakeip_tproxy(table, interface_set, fakeip_range, fakeip6_range, tproxy6_address, fakeip_mark) {
     if (!engine.is_xray_primary())
         return true;
 
     let port = as_string(xray_constants.XRAY_TPROXY_FAKEIP_PORT);
+    let issued6 = xray_constants.FAKEIP_INET6_ISSUED;
+    let v6to = core_ip.format_ipv6_tproxy_target(tproxy6_address, port);
     let ok = nft_insert_rule(table, "proxy", [
+            "meta", "mark", "&", fakeip_mark, "==", fakeip_mark, "ip6", "daddr", issued6, "meta", "l4proto", "udp",
+            "tproxy", "ip6", "to", v6to, "counter", "accept"
+        ]) &&
+        nft_insert_rule(table, "proxy", [
+            "meta", "mark", "&", fakeip_mark, "==", fakeip_mark, "ip6", "daddr", issued6, "meta", "l4proto", "tcp",
+            "tproxy", "ip6", "to", v6to, "counter", "accept"
+        ]) &&
+        nft_insert_rule(table, "proxy", [
             "meta", "mark", "&", fakeip_mark, "==", fakeip_mark, "ip6", "daddr", fakeip6_range, "meta", "l4proto", "udp",
-            "tproxy", "ip6", "to", core_ip.format_ipv6_tproxy_target(tproxy6_address, port), "counter", "accept"
+            "tproxy", "ip6", "to", v6to, "counter", "accept"
         ]) &&
         nft_insert_rule(table, "proxy", [
             "meta", "mark", "&", fakeip_mark, "==", fakeip_mark, "ip6", "daddr", fakeip6_range, "meta", "l4proto", "tcp",
-            "tproxy", "ip6", "to", core_ip.format_ipv6_tproxy_target(tproxy6_address, port), "counter", "accept"
+            "tproxy", "ip6", "to", v6to, "counter", "accept"
         ]) &&
         nft_insert_rule(table, "proxy", [
             "meta", "mark", "&", fakeip_mark, "==", fakeip_mark, "ip", "daddr", fakeip_range, "meta", "l4proto", "udp",
@@ -1094,8 +1139,11 @@ function nft_fully_routed_match_args(section, family, interface_set, local_set, 
     ];
     append_array(args, nft_excluded_source_match_args(section, family, sets));
 
-    if (section_priority_action(section) == "bypass")
+    if (section_priority_action(section) == "bypass") {
         append_array(args, [ ip_key, "daddr", "!=", fakeip_range ]);
+        if (family == 6 && engine.is_xray_primary())
+            append_array(args, [ ip_key, "daddr", "!=", xray_constants.FAKEIP_INET6_ISSUED ]);
+    }
     if (as_string(protocol) != "")
         append_array(args, [ "meta", "l4proto", protocol ]);
     return args;
@@ -1450,6 +1498,11 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
         !nft_add_rule(table, "mangle_output", [ "ip6", "daddr", "@" + EXCLUDED_DNS_UPSTREAM6_SET, "udp", "dport", "53", "meta", "mark", "set", outbound_mark, "return" ]))
         return false;
 
+    if (!nft_add_issued_fakeip6_marks(table, "mangle", fakeip_mark, [
+        "iifname", "@" + as_string(interface_set)
+    ]))
+        return false;
+
     if (xray_list_catch_all_needed()) {
         log_info("Xray list catch-all: LAN traffic enters TPROXY so community lists match by name");
         if (!nft_add_rule(table, "mangle", [ "iifname", "@" + as_string(interface_set), "ip", "daddr", "!=", "@" + as_string(localv4_set), "meta", "l4proto", "tcp", "meta", "mark", "set", fakeip_mark, "counter" ]) ||
@@ -1526,7 +1579,7 @@ function nft_create_runtime_output_rules(table, localv4_set, common_set, port_se
     ))
         return false;
 
-    return true;
+    return nft_add_issued_fakeip6_marks(table, "mangle_output", fakeip_mark, []);
 }
 
 function hex_digit_value(value) {

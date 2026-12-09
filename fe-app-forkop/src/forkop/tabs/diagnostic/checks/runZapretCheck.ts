@@ -48,6 +48,10 @@ export async function runZapretCheck() {
   const unexpectedRuntime =
     !hasZapretRules && (runningProcesses > 0 || supervisorProcesses > 0);
   const outboundsConfigured = Boolean(data.outbounds_configured);
+  const xrayPlane = data.routing_plane === 'xray';
+  const outboundReady = xrayPlane
+    ? outboundsConfigured && Boolean(data.routes_configured)
+    : outboundsConfigured;
 
   const items: Array<IDiagnosticsChecksItem> = [
     {
@@ -98,10 +102,14 @@ export async function runZapretCheck() {
       value: `${Number(data.queue_base || 0)}-${Number(data.queue_range_end || 0)}`,
     },
     {
-      state: !hasZapretRules || outboundsConfigured ? 'success' : 'error',
-      key: outboundsConfigured
-        ? _('Zapret sing-box outbound is configured')
-        : _('Zapret sing-box outbound is not configured'),
+      state: !hasZapretRules || outboundReady ? 'success' : 'error',
+      key: xrayPlane
+        ? outboundReady
+          ? _('Zapret Xray outbound is configured')
+          : _('Zapret Xray outbound is not configured')
+        : outboundsConfigured
+          ? _('Zapret sing-box outbound is configured')
+          : _('Zapret sing-box outbound is not configured'),
       value: '',
     },
     {

@@ -934,6 +934,38 @@ const ZAPRET_DEFAULT_NFQWS_OPT =
 const ZAPRET2_DEFAULT_NFQWS2_OPT =
   "--filter-tcp=80 --filter-l7=http --payload=http_req --lua-desync=fake:blob=fake_default_http:tcp_md5 --lua-desync=multisplit:pos=method+2 --new --filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000 --lua-desync=multidisorder:pos=1,midsld --new --filter-udp=443 --filter-l7=quic --payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=6";
 
+const ZAPRET2_PRESETS = [
+  ["Forkop standard", ZAPRET2_DEFAULT_NFQWS2_OPT],
+  [
+    "TLS fake and multidisorder",
+    "--filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5 --lua-desync=multidisorder:pos=1,midsld",
+  ],
+  [
+    "TLS multidisorder only",
+    "--filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=multidisorder:pos=1,midsld",
+  ],
+  [
+    "TLS multisplit only",
+    "--filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=multisplit:pos=2",
+  ],
+  [
+    "TLS fake with repeats",
+    "--filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:repeats=6 --lua-desync=multisplit:pos=midsld",
+  ],
+  [
+    "TLS fake with seq shift",
+    "--filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000 --lua-desync=multidisorder:pos=1",
+  ],
+  [
+    "HTTP and TLS",
+    "--filter-tcp=80 --filter-l7=http --payload=http_req --lua-desync=fake:blob=fake_default_http:tcp_md5 --lua-desync=multisplit:pos=method+2 --new --filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5 --lua-desync=multisplit:pos=midsld",
+  ],
+  [
+    "TLS and QUIC",
+    "--filter-tcp=443 --filter-l7=tls --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5 --lua-desync=multidisorder:pos=1,midsld --new --filter-udp=443 --filter-l7=quic --payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=6",
+  ],
+];
+
 const BYEDPI_DEFAULT_CMD_OPTS = "-o 2 --auto=t,r,a,s -d 2";
 const ANNOTATED_TEXTAREA_STYLE_ID = "fkp-annotated-textarea-styles";
 const CONNECTIONS_DYNLIST_STYLE_ID = "fkp-connections-dynlist-styles";
@@ -10945,6 +10977,282 @@ function analyzeByedpiStrategy(value) {
   };
 }
 
+function zapret2Choice(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function zapret2Maybe(chance, value) {
+  return Math.random() < chance ? value : "";
+}
+
+function zapret2Shuffle(items) {
+  const copy = items.slice();
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    const current = copy[index];
+    copy[index] = copy[swap];
+    copy[swap] = current;
+  }
+  return copy;
+}
+
+function zapret2Fake(blob, extra) {
+  const parts = [`fake:blob=${blob}`];
+  extra.forEach((part) => {
+    if (part) {
+      parts.push(part);
+    }
+  });
+  return parts.join(":");
+}
+
+function zapret2TcpCut(positions, pattern, withHost) {
+  const kinds = [
+    "multisplit",
+    "multidisorder",
+    "fakedsplit",
+    "fakeddisorder",
+    "tcpseg",
+  ];
+  if (withHost) {
+    kinds.push("hostfakesplit");
+  }
+  const kind = zapret2Choice(kinds);
+  if (kind === "hostfakesplit") {
+    return `hostfakesplit:host=${zapret2Choice(["com", "vk.com"])}:midhost=midsld`;
+  }
+  if (kind === "tcpseg") {
+    const range = withHost
+      ? zapret2Choice(["1,midsld", "host,endhost"])
+      : zapret2Choice(["1,midsld", "1,sniext+1"]);
+    return `tcpseg:pos=${range}`;
+  }
+  const single = positions.filter((pos) => !pos.includes(","));
+  const pos =
+    kind === "fakedsplit" || kind === "fakeddisorder"
+      ? zapret2Choice(single.length ? single : ["2"])
+      : zapret2Choice(positions);
+  const parts = [`${kind}:pos=${pos}`];
+  if (kind === "multisplit" || kind === "multidisorder") {
+    const fool = zapret2Maybe(0.45, "tcp_md5");
+    if (fool) {
+      parts.push(fool);
+    }
+    if (Math.random() < 0.35) {
+      parts.push(`seqovl=${zapret2Choice(["1", "2", "5"])}`);
+      if (pattern && Math.random() < 0.5) {
+        parts.push("seqovl_pattern=0x1603030000");
+      }
+    }
+  }
+  return parts.join(":");
+}
+
+function zapret2TlsProfile() {
+  const early = [];
+  if (Math.random() < 0.35) {
+    early.push(
+      `wssize:wsize=${zapret2Choice(["1", "2"])}:scale=${zapret2Choice(["2", "6"])}`,
+    );
+  }
+  if (Math.random() < 0.35) {
+    early.push(
+      zapret2Fake("fake_default_tls", [
+        zapret2Maybe(0.5, "tcp_md5"),
+        `tls_mod=${zapret2Choice(["rnd", "rnd,rndsni"])}`,
+      ]).replace(/^fake:/, "syndata:"),
+    );
+  }
+  if (Math.random() < 0.25) {
+    early.push(`oob:char=${zapret2Choice(["a", "Z"])}`);
+  }
+  const flags = ["--filter-tcp=443"];
+  if (!early.length) {
+    flags.push("--filter-l7=tls");
+  }
+  early.forEach((call) => {
+    flags.push(`--lua-desync=${call}`);
+  });
+  flags.push("--payload=tls_client_hello");
+  const tlsFake = zapret2Maybe(
+    0.8,
+    zapret2Fake("fake_default_tls", [
+      zapret2Maybe(0.7, "tcp_md5"),
+      zapret2Maybe(
+        0.4,
+        zapret2Choice(["tcp_seq=-10000", "tcp_seq=-2000", "tcp_ack=-66000"]),
+      ),
+      zapret2Maybe(0.35, `repeats=${zapret2Choice(["6", "11", "12"])}`),
+      zapret2Maybe(0.3, "badsum"),
+      zapret2Maybe(0.25, "tcp_flags_unset=ack"),
+      zapret2Maybe(0.2, "ip6_hopbyhop"),
+      zapret2Maybe(
+        0.5,
+        `tls_mod=${zapret2Choice([
+          "rnd",
+          "rnd,dupsid",
+          "rnd,rndsni",
+          "rnd,rndsni,dupsid",
+          "rnd,rndsni,dupsid,padencap",
+        ])}`,
+      ),
+    ]),
+  );
+  if (tlsFake) {
+    flags.push(`--lua-desync=${tlsFake}`);
+  }
+  flags.push(
+    `--lua-desync=${zapret2TcpCut(["2", "midsld", "1,midsld", "1,sniext+1", "sniext+1"], true, true)}`,
+  );
+  return flags.join(" ");
+}
+
+function zapret2HttpProfile() {
+  const early = Math.random() < 0.3;
+  const flags = ["--filter-tcp=80"];
+  if (!early) {
+    flags.push("--filter-l7=http");
+  } else {
+    flags.push(
+      `--lua-desync=wssize:wsize=${zapret2Choice(["1", "2"])}:scale=6`,
+    );
+  }
+  flags.push("--payload=http_req");
+  if (Math.random() < 0.4) {
+    flags.push(
+      `--lua-desync=http_hostcase:spell=${zapret2Choice(["hOsT", "HoSt", "HOST"])}`,
+    );
+  }
+  if (Math.random() < 0.3) {
+    flags.push("--lua-desync=http_domcase");
+  }
+  flags.push(
+    `--lua-desync=${zapret2Fake("fake_default_http", [
+      zapret2Maybe(0.7, "tcp_md5"),
+      zapret2Maybe(0.3, `repeats=${zapret2Choice(["6", "11"])}`),
+      zapret2Maybe(0.25, "badsum"),
+    ])}`,
+  );
+  flags.push(
+    `--lua-desync=${zapret2TcpCut(["method+2", "host", "host+1", "midsld"], false, true)}`,
+  );
+  if (Math.random() < 0.25) {
+    flags.push("--lua-desync=http_methodeol");
+  }
+  return flags.join(" ");
+}
+
+function zapret2QuicProfile() {
+  const flags = [
+    "--filter-udp=443",
+    "--filter-l7=quic",
+    "--payload=quic_initial",
+    `--lua-desync=${zapret2Fake("fake_default_quic", [
+      zapret2Maybe(0.7, `repeats=${zapret2Choice(["6", "11"])}`),
+      zapret2Maybe(0.4, "ip_ttl=1:ip6_ttl=1"),
+      zapret2Maybe(0.25, "ip6_hopbyhop"),
+    ])}`,
+  ];
+  if (Math.random() < 0.45) {
+    flags.push(
+      `--lua-desync=udplen:increment=${zapret2Choice(["-2", "2", "4"])}`,
+    );
+  }
+  return flags.join(" ");
+}
+
+function generateZapret2Strategy() {
+  const parts = [zapret2TlsProfile()];
+  if (Math.random() < 0.7) {
+    parts.push(zapret2HttpProfile());
+  }
+  if (Math.random() < 0.5) {
+    parts.push(zapret2QuicProfile());
+  }
+  return zapret2Shuffle(parts).join(" --new ");
+}
+
+function zapret2PresetIndex(value) {
+  const text = normalizeNfqwsStrategyWhitespace(value);
+  for (let index = 0; index < ZAPRET2_PRESETS.length; index += 1) {
+    if (normalizeNfqwsStrategyWhitespace(ZAPRET2_PRESETS[index][1]) === text) {
+      return String(index);
+    }
+  }
+  return "custom";
+}
+
+function syncZapret2StrategySelect(select, textarea) {
+  select.value = zapret2PresetIndex(textarea.value);
+}
+
+function setZapret2StrategyText(textarea, value) {
+  textarea.value = value;
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function mountZapret2StrategyField(node) {
+  const textarea =
+    node && typeof node.querySelector === "function"
+      ? node.querySelector("textarea")
+      : null;
+  if (!node || !textarea || textarea.dataset.z2tools === "1") {
+    return node;
+  }
+  textarea.dataset.z2tools = "1";
+
+  if (!document.getElementById("fkp-z2-tools-style")) {
+    const style = E("style", { id: "fkp-z2-tools-style" });
+    style.textContent =
+      ".fkp-z2-tools{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px;align-items:center}" +
+      ".fkp-z2-tools select{flex:1 1 220px;font-weight:normal;max-width:100%}";
+    document.head.appendChild(style);
+  }
+
+  const select = E("select", { class: "cbi-input-select" });
+  select.appendChild(E("option", { value: "custom" }, _("Custom strategy")));
+  ZAPRET2_PRESETS.forEach((preset, index) => {
+    select.appendChild(E("option", { value: String(index) }, _(preset[0])));
+  });
+  select.addEventListener("change", () => {
+    if (!/^\d+$/.test(select.value)) {
+      syncZapret2StrategySelect(select, textarea);
+      return;
+    }
+    const preset = ZAPRET2_PRESETS[Number(select.value)];
+    if (!preset) {
+      syncZapret2StrategySelect(select, textarea);
+      return;
+    }
+    setZapret2StrategyText(textarea, preset[1]);
+  });
+  textarea.addEventListener("input", () => {
+    syncZapret2StrategySelect(select, textarea);
+  });
+  syncZapret2StrategySelect(select, textarea);
+
+  const button = E(
+    "button",
+    {
+      class: "cbi-button cbi-button-action",
+      type: "button",
+      click: (event) => {
+        event.preventDefault();
+        setZapret2StrategyText(textarea, generateZapret2Strategy());
+      },
+    },
+    _("Generate a strategy"),
+  );
+
+  // The textarea must stay the first child of LuCI's widget node.
+  // Save reads that node; moving the field out makes the value look empty.
+  return E("div", {}, [
+    E("div", { class: "fkp-z2-tools" }, [select, button]),
+    node,
+  ]);
+}
+
 function configureTextareaOption(option, analyzer, remoteValidationAttacher) {
   const originalRenderWidget = option.renderWidget;
 
@@ -12027,6 +12335,12 @@ function createSectionContent(section) {
     analyzeNfqws2Strategy,
     attachNfqws2RemoteValidation,
   );
+  const renderNfqws2Strategy = o.renderWidget;
+  o.renderWidget = function () {
+    return mountZapret2StrategyField(
+      renderNfqws2Strategy.apply(this, arguments),
+    );
+  };
 
   o = section.taboption(
     "settings",

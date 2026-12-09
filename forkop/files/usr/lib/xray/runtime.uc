@@ -1573,7 +1573,8 @@ function is_local_or_dns_dest(ip, port) {
 function is_fakeip_dest(ip) {
     ip = as_string(ip);
     return index(ip, "198.18.") == 0 || index(ip, "198.19.") == 0 ||
-        index(ip, "fc00:") == 0 || index(ip, "fc0") == 0;
+        index(ip, "fc00:") == 0 || index(ip, "fc0") == 0 ||
+        index(ip, "2001:2:") == 0;
 }
 
 function line_mark_value(line) {
@@ -1583,19 +1584,9 @@ function line_mark_value(line) {
     return 0;
 }
 
-function conntrack_is_forkop(line) {
-    line = as_string(line);
-    if ((int(line_mark_value(line)) & fakeip_mark_bit()) == fakeip_mark_bit())
-        return true;
-    if (index(line, "dst=198.18.") >= 0 || index(line, "dst=198.19.") >= 0)
-        return true;
-    if (index(line, "dport=" + as_string(xray_constants.XRAY_TPROXY_PORT)) >= 0)
-        return true;
-    if (index(line, "dport=" + as_string(xray_constants.XRAY_TPROXY_FAKEIP_PORT)) >= 0)
-        return true;
-    if (index(line, "dport=" + as_string(xray_constants.XRAY_DNS_REDIR_PORT)) >= 0)
-        return true;
-    return false;
+function is_loopback_dest(ip) {
+    ip = as_string(ip);
+    return ip == "127.0.0.1" || ip == "::1" || index(ip, "127.") == 0;
 }
 
 function kv_values(line, key) {
@@ -1614,6 +1605,25 @@ function kv_values(line, key) {
         rest = substr(rest, end + 1);
     }
     return result;
+}
+
+function first_local_dport(line, port) {
+    let dsts = kv_values(line, "dst");
+    let dports = kv_values(line, "dport");
+    if (length(dsts) < 1 || length(dports) < 1)
+        return false;
+    return is_loopback_dest(dsts[0]) && as_string(dports[0]) == as_string(port);
+}
+
+function conntrack_is_forkop(line) {
+    line = as_string(line);
+    if ((int(line_mark_value(line)) & fakeip_mark_bit()) == fakeip_mark_bit())
+        return true;
+    if (index(line, "dst=198.18.") >= 0 || index(line, "dst=198.19.") >= 0)
+        return true;
+    return first_local_dport(line, xray_constants.XRAY_TPROXY_PORT) ||
+        first_local_dport(line, xray_constants.XRAY_TPROXY_FAKEIP_PORT) ||
+        first_local_dport(line, xray_constants.XRAY_DNS_REDIR_PORT);
 }
 
 function access_time_iso(line) {
@@ -1751,7 +1761,7 @@ function conntrack_filter_script() {
         "  keep = 0",
         "  if (index($0, \"dport=1602\") > 0 || index($0, \"dport=1605\") > 0 || index($0, \"dport=1603\") > 0)",
         "    keep = 1",
-        "  if (index($0, \"dst=198.18.\") > 0 || index($0, \"dst=198.19.\") > 0)",
+        "  if (index($0, \"dst=198.18.\") > 0 || index($0, \"dst=198.19.\") > 0 || index($0, \"dst=2001:2:\") > 0)",
         "    keep = 1",
         "  n = split($0, f, \" \")",
         "  src = \"\"",
@@ -1815,7 +1825,66 @@ function filter_conntrack(path, access) {
     return raw;
 }
 
-function connections_json() {
+function civil_unix(year, month, day, hour, minute, second) {
+    year = int(year);
+    month = int(month);
+    day = int(day);
+    year -= month <= 2 ? 1 : 0;
+    let era = int((year >= 0 ? year : year - 399) / 400);
+    let yoe = year - era * 400;
+    let moy = month + (month > 2 ? -3 : 9);
+    let doy = int((153 * moy + 2) / 5) + day - 1;
+    let doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy;
+    return (era * 146097 + doe - 719468) * 86400 +
+        int(hour) * 3600 + int(minute) * 60 + int(second);
+}
+
+function local_unix_offset() {
+    let now = time();
+    let local = localtime(now);
+    if (local == null)
+        return 0;
+    return civil_unix(local.year, local.mon, local.mday, local.hour, local.min, local.sec) - now;
+}
+
+function access_unix(iso) {
+    let m = match(as_string(iso), /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})/);
+    if (m == null)
+        return 0;
+    let unix = civil_unix(m[1], m[2], m[3], m[4], m[5], m[6]) - local_unix_offset();
+    return unix > 0 ? unix : 0;
+}
+
+function monitoring_shares_conntrack() {
+    return engine.need_singbox() && engine.need_xray();
+}
+
+function xray_private_conntrack(dst, dport) {
+    if (!engine.is_xray_primary())
+        return false;
+    if (!is_loopback_dest(dst))
+        return false;
+    dport = as_string(dport);
+    return dport == as_string(xray_constants.XRAY_TPROXY_FAKEIP_PORT) ||
+        dport == as_string(xray_constants.XRAY_DNS_REDIR_PORT);
+}
+
+function access_handed_to_singbox(access, key) {
+    let hit = access[key];
+    if (hit == null)
+        return false;
+    let detour = as_string(object_or_empty(hit).detour || "");
+    return detour == xray_constants.SINGBOX_SIDECAR_TAG || index(detour, "sb-full-") == 0;
+}
+
+function access_owned_by_xray(access, key) {
+    let hit = access[key];
+    if (hit == null)
+        return false;
+    return !access_handed_to_singbox(access, key);
+}
+
+function monitored_connections() {
     let access = parse_access_log_map();
     let raw = filter_conntrack("/proc/net/nf_conntrack", access);
     if (trim(raw) == "" && !file_exists("/proc/net/nf_conntrack"))
@@ -1823,6 +1892,7 @@ function connections_json() {
     let connections = [];
     let seen = {};
     let seen_src = {};
+    let shared = monitoring_shares_conntrack();
     for (let line in split(as_string(raw), "\n")) {
         let proto = index(line, " tcp ") >= 0 || index(line, "\ttcp\t") >= 0 ? "tcp" :
             (index(line, " udp ") >= 0 || index(line, "\tudp\t") >= 0 ? "udp" : "");
@@ -1841,7 +1911,12 @@ function connections_json() {
         let sport = sports[0];
         let dport = dports[0];
         let access_key = proto + "|" + src + "|" + sport;
-        if (!conntrack_is_forkop(line) && object_or_empty(access[access_key]).host == null)
+        if (shared) {
+            if (access_handed_to_singbox(access, access_key))
+                continue;
+            if (!access_owned_by_xray(access, access_key) && !xray_private_conntrack(dst, dport))
+                continue;
+        } else if (!conntrack_is_forkop(line) && object_or_empty(access[access_key]).host == null)
             continue;
         if (is_local_or_dns_dest(dst, dport) || is_local_or_dns_dest(src, sport))
             continue;
@@ -1880,6 +1955,7 @@ function connections_json() {
             upload,
             download,
             start: as_string(access_hit.start || ""),
+            started_unix: access_unix(access_hit.start || ""),
             chains,
             rule: route != "" ? "=> route(" + route + ")" : "=> route(" + as_string(chains[0]) + ")",
             metadata: {
@@ -1892,10 +1968,12 @@ function connections_json() {
                 host
             }
         });
-        if (length(connections) >= 300)
-            break;
     }
-    write_json({ connections });
+    return connections;
+}
+
+function connections_json() {
+    write_json({ connections: monitored_connections() });
     return 0;
 }
 
@@ -1924,8 +2002,13 @@ function close_connection_json(id) {
 }
 
 function close_all_connections_json() {
-    command_success("conntrack -D --mark " + as_string(fakeip_mark_bit()) +
-        "/" + as_string(fakeip_mark_bit()) + " >/dev/null 2>&1");
+    if (monitoring_shares_conntrack()) {
+        for (let connection in monitored_connections())
+            close_tracked_connection(object_or_empty(connection).id);
+    } else {
+        command_success("conntrack -D --mark " + as_string(fakeip_mark_bit()) +
+            "/" + as_string(fakeip_mark_bit()) + " >/dev/null 2>&1");
+    }
     write_json({ success: true });
     return 0;
 }

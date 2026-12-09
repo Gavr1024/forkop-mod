@@ -23,6 +23,7 @@ import {
 } from '../../helpers/serviceAvailability';
 
 type MonitoringTabId = 'active' | 'closed' | 'cores';
+type ConnectionPlane = 'xray' | 'sing-box';
 
 type LocalDeviceChoices = Record<string, string>;
 
@@ -49,6 +50,7 @@ interface ClashConnection {
   rule?: string;
   rulePayload?: string;
   start?: string;
+  started_unix?: number;
   upload?: number;
 }
 
@@ -58,8 +60,11 @@ interface ClashConnectionsPayload {
 
 interface MonitoredConnection extends ClashConnection {
   id: string;
+  rawId: string;
+  plane: ConnectionPlane;
   closedAt?: number;
   lastSeenAt: number;
+  trackedStartedAt: number;
 }
 
 function normalizeConnectionsPayload(value: unknown): ClashConnectionsPayload {
@@ -86,8 +91,14 @@ let connectionsPollTimer: ReturnType<typeof setInterval> | null = null;
 let connectionsSocketUrl = '';
 let connectionsUpdatesId = 0;
 let renderSkippedForSelection = false;
-let pendingConnectionsPayload: ClashConnectionsPayload | null = null;
+const pendingPlanePayloads: Partial<
+  Record<ConnectionPlane, ClashConnectionsPayload>
+> = {};
 let pollingConnections = false;
+let activeSourcesKey = '';
+let singboxSocketFailed = false;
+let sectionUsesXray = false;
+let sectionUsesSingbox = false;
 
 let activeTab: MonitoringTabId = 'active';
 let selectedDeviceFilter = ALL_FILTER_VALUE;
@@ -112,6 +123,39 @@ const closingConnectionIds = new Set<string>();
 function isXrayRoutingEngine() {
   const value = `${store.get().diagnosticsSystemInfo.routing_engine || ''}`.toLowerCase();
   return value === 'xray' || value === 'xray-core';
+}
+
+function monitoringPlanes() {
+  const value = `${store.get().diagnosticsSystemInfo.routing_engine || ''}`.toLowerCase();
+  const globalXray = value === 'xray' || value === 'xray-core';
+  const known = globalXray || value === 'sing-box' || value === 'singbox';
+  if (!known && !sectionUsesXray && !sectionUsesSingbox) {
+    return { xray: true, singbox: true };
+  }
+  return {
+    xray: globalXray || sectionUsesXray,
+    singbox: !globalXray || sectionUsesSingbox,
+  };
+}
+
+function singboxSocketHealthy() {
+  return (
+    monitoringPlanes().singbox &&
+    Boolean(connectionsSocketUrl) &&
+    !singboxSocketFailed
+  );
+}
+
+function connectionSourcesKey() {
+  const planes = monitoringPlanes();
+  const singboxLive =
+    planes.singbox && canUseDirectClashApi() && !singboxSocketFailed;
+  const singbox = singboxLive ? 'socket' : planes.singbox ? 'poll' : '';
+  return `${singbox}|${planes.xray ? 'poll' : ''}`;
+}
+
+function connectionMapKey(plane: ConnectionPlane, rawId: string) {
+  return `${plane === 'xray' ? 'xr' : 'sb'}:${rawId}`;
 }
 
 function normalizeString(value?: string | number | null): string {
@@ -190,6 +234,8 @@ function buildRouteDisplayNames(sections: Forkop.ConfigSection[]) {
   const routeSectionItems: Array<{ sectionName: string; displayName: string }> =
     [];
   const urltestsBySection = new Map<string, string[]>();
+  let usesXray = false;
+  let usesSingbox = false;
 
   sections
     .filter((section) => section['.type'] === 'urltest')
@@ -233,6 +279,11 @@ function buildRouteDisplayNames(sections: Forkop.ConfigSection[]) {
             ? 'sing-box'
             : routingEngine;
       cores[getOutboundTagBySection(sectionName)] = core;
+      if (core === 'xray') {
+        usesXray = true;
+      } else {
+        usesSingbox = true;
+      }
       const urltestIds =
         urltestsBySection.get(sectionName) || getUrlTestIds(section);
       urltestIds.forEach((id) => {
@@ -261,6 +312,8 @@ function buildRouteDisplayNames(sections: Forkop.ConfigSection[]) {
   routeSections = routeSectionItems.sort(
     (a, b) => b.sectionName.length - a.sectionName.length,
   );
+  sectionUsesXray = usesXray;
+  sectionUsesSingbox = usesSingbox;
 }
 
 function getRouteDisplayNameByTag(tag: string): string {
@@ -290,8 +343,39 @@ function getRouteTagFromRule(rule?: string): string {
 }
 
 function parseStartedAt(connection: MonitoredConnection): number {
+  if (Number.isFinite(connection.trackedStartedAt)) {
+    return connection.trackedStartedAt;
+  }
+
   const startedAt = Date.parse(connection.start || '');
   return Number.isFinite(startedAt) ? startedAt : connection.lastSeenAt;
+}
+
+function connectionStartMs(rawConnection: ClashConnection): number {
+  const unix = Number(rawConnection.started_unix);
+  if (Number.isFinite(unix) && unix > 0) {
+    return unix >= 1e12 ? unix : unix * 1000;
+  }
+
+  const parsed = Date.parse(rawConnection.start || '');
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+function resolveTrackedStart(
+  rawConnection: ClashConnection,
+  previous: MonitoredConnection | undefined,
+  now: number,
+) {
+  const parsed = connectionStartMs(rawConnection);
+  if (Number.isFinite(parsed) && parsed <= now + 5000) {
+    return parsed;
+  }
+
+  if (previous && Number.isFinite(previous.trackedStartedAt)) {
+    return previous.trackedStartedAt;
+  }
+
+  return now;
 }
 
 function formatDuration(ms: number): string {
@@ -473,11 +557,12 @@ function getCore(connection: MonitoredConnection): string {
   if (section) {
     return (
       routeSectionCores[getOutboundTagBySection(section.sectionName)] ||
+      connection.plane ||
       (isXrayRoutingEngine() ? 'xray' : 'sing-box')
     );
   }
 
-  return isXrayRoutingEngine() ? 'xray' : 'sing-box';
+  return connection.plane || (isXrayRoutingEngine() ? 'xray' : 'sing-box');
 }
 
 function getNetwork(connection: MonitoredConnection): string {
@@ -574,39 +659,49 @@ function trimClosedConnections() {
   });
 }
 
-function applyConnectionsPayload(payload: ClashConnectionsPayload) {
+function applyConnectionsPayload(
+  payload: ClashConnectionsPayload,
+  plane: ConnectionPlane,
+) {
   if (monitoringPaused) {
-    pendingConnectionsPayload = payload;
+    pendingPlanePayloads[plane] = payload;
     return;
   }
 
   const mountId = monitoringMountId;
   const now = Date.now();
-  const incomingIds = new Set<string>();
+  const incomingKeys = new Set<string>();
   const rawConnections = Array.isArray(payload.connections)
     ? payload.connections
     : [];
 
   rawConnections.forEach((rawConnection) => {
-    const id = normalizeString(rawConnection.id);
-    if (!id) {
+    const rawId = normalizeString(rawConnection.id);
+    if (!rawId) {
       return;
     }
 
-    incomingIds.add(id);
-    closedConnections.delete(id);
-    activeConnections.set(id, {
+    const key = connectionMapKey(plane, rawId);
+    incomingKeys.add(key);
+    closedConnections.delete(key);
+    const previous = activeConnections.get(key);
+    activeConnections.set(key, {
       ...rawConnection,
-      id,
+      id: key,
+      rawId,
+      plane,
+      trackedStartedAt: resolveTrackedStart(rawConnection, previous, now),
       lastSeenAt: now,
     });
   });
 
-  Array.from(activeConnections.entries()).forEach(([id, connection]) => {
-    if (!incomingIds.has(id)) {
-      activeConnections.delete(id);
-      moveConnectionToClosed(connection, now);
+  Array.from(activeConnections.entries()).forEach(([key, connection]) => {
+    if (connection.plane !== plane || incomingKeys.has(key)) {
+      return;
     }
+
+    activeConnections.delete(key);
+    moveConnectionToClosed(connection, now);
   });
 
   trimClosedConnections();
@@ -1170,15 +1265,22 @@ function setMonitoringPaused(paused: boolean) {
   renderControls();
 
   if (!paused) {
-    const payload = pendingConnectionsPayload;
-    pendingConnectionsPayload = null;
+    const pending = { ...pendingPlanePayloads };
+    (Object.keys(pendingPlanePayloads) as ConnectionPlane[]).forEach((plane) => {
+      delete pendingPlanePayloads[plane];
+    });
+    const planes = (Object.keys(pending) as ConnectionPlane[]).filter(
+      (plane) => pending[plane],
+    );
 
-    if (payload) {
-      applyConnectionsPayload(payload);
-      return;
-    }
+    planes.forEach((plane) => {
+      const payload = pending[plane];
+      if (payload) {
+        applyConnectionsPayload(payload, plane);
+      }
+    });
 
-    if (connectionsPollTimer) {
+    if (connectionsPollTimer || connectionsSocketUrl) {
       void pollConnectionsSnapshot();
       return;
     }
@@ -1389,9 +1491,12 @@ async function closeConnection(connectionId: string) {
   renderConnections();
 
   try {
-    const response = isXrayRoutingEngine()
-      ? await ForkopShellMethods.closeXrayConnection(connectionId)
-      : await ForkopShellMethods.closeClashApiConnection(connectionId);
+    const connection = activeConnections.get(connectionId);
+    const rawId = connection?.rawId || connectionId;
+    const response =
+      connection?.plane === 'xray'
+        ? await ForkopShellMethods.closeXrayConnection(rawId)
+        : await ForkopShellMethods.closeClashApiConnection(rawId);
 
     if (!response.success) {
       showToast(_('Failed to close connection'), 'error');
@@ -1399,12 +1504,13 @@ async function closeConnection(connectionId: string) {
     }
 
     const now = Date.now();
-    const connection = activeConnections.get(connectionId);
     if (connection) {
       activeConnections.delete(connectionId);
       moveConnectionToClosed(connection, now);
       trimClosedConnections();
-      pendingConnectionsPayload = null;
+      if (connection.plane) {
+        delete pendingPlanePayloads[connection.plane];
+      }
       renderControls();
     }
   } catch (error) {
@@ -1425,21 +1531,48 @@ async function closeAllConnections() {
   renderControls();
 
   try {
-    const response = isXrayRoutingEngine()
-      ? await ForkopShellMethods.closeAllXrayConnections()
-      : await ForkopShellMethods.closeAllClashApiConnections();
+    const planes = monitoringPlanes();
+    let xrayOk = !planes.xray;
+    let singboxOk = !planes.singbox;
+    const jobs: Array<Promise<void>> = [];
 
-    if (!response.success) {
+    if (planes.xray) {
+      jobs.push(
+        ForkopShellMethods.closeAllXrayConnections().then((response) => {
+          xrayOk = response.success;
+        }),
+      );
+    }
+
+    if (planes.singbox) {
+      jobs.push(
+        ForkopShellMethods.closeAllClashApiConnections().then((response) => {
+          singboxOk = response.success;
+        }),
+      );
+    }
+
+    await Promise.all(jobs);
+
+    if (!xrayOk || !singboxOk) {
       showToast(_('Failed to close connections'), 'error');
-      return;
     }
 
     const now = Date.now();
-    activeConnections.forEach((connection) => {
+    Array.from(activeConnections.entries()).forEach(([key, connection]) => {
+      if (connection.plane === 'xray' && !xrayOk) {
+        return;
+      }
+      if (connection.plane === 'sing-box' && !singboxOk) {
+        return;
+      }
+
+      activeConnections.delete(key);
       moveConnectionToClosed(connection, now);
     });
-    activeConnections.clear();
-    pendingConnectionsPayload = null;
+    (Object.keys(pendingPlanePayloads) as ConnectionPlane[]).forEach((plane) => {
+      delete pendingPlanePayloads[plane];
+    });
     trimClosedConnections();
   } catch (error) {
     logger.error('[MONITORING]', 'closeAllConnections: failed', error);
@@ -1541,6 +1674,7 @@ async function loadRouteDisplayNames() {
   } finally {
     renderControls();
     renderConnections();
+    syncConnectionSources();
   }
 }
 
@@ -1558,9 +1692,75 @@ async function pollConnectionsSnapshot() {
   pollingConnections = true;
 
   try {
-    const response = isXrayRoutingEngine()
-      ? await ForkopShellMethods.getXrayConnections()
-      : await ForkopShellMethods.getClashApiConnections();
+    const planes = monitoringPlanes();
+    let attempts = 0;
+    let failures = 0;
+    const jobs: Array<Promise<void>> = [];
+
+    if (planes.xray) {
+      attempts += 1;
+      jobs.push(
+        ForkopShellMethods.getXrayConnections().then((response) => {
+          if (
+            !monitoringMounted ||
+            mountId !== monitoringMountId ||
+            serviceAvailability !== 'running'
+          ) {
+            return;
+          }
+
+          if (!response.success) {
+            failures += 1;
+            return;
+          }
+
+          applyConnectionsPayload(
+            normalizeConnectionsPayload(response.data),
+            'xray',
+          );
+        })
+          .catch((error) => {
+            failures += 1;
+            logger.error('[MONITORING]', 'xray connections poll failed', error);
+          }),
+      );
+    }
+
+    if (planes.singbox && (!connectionsSocketUrl || singboxSocketFailed)) {
+      attempts += 1;
+      jobs.push(
+        ForkopShellMethods.getClashApiConnections()
+          .then((response) => {
+            if (
+              !monitoringMounted ||
+              mountId !== monitoringMountId ||
+              serviceAvailability !== 'running'
+            ) {
+              return;
+            }
+
+            if (!response.success) {
+              failures += 1;
+              return;
+            }
+
+            applyConnectionsPayload(
+              normalizeConnectionsPayload(response.data),
+              'sing-box',
+            );
+          })
+          .catch((error) => {
+            failures += 1;
+            logger.error(
+              '[MONITORING]',
+              'sing-box connections poll failed',
+              error,
+            );
+          }),
+      );
+    }
+
+    await Promise.all(jobs);
 
     if (
       !monitoringMounted ||
@@ -1570,14 +1770,9 @@ async function pollConnectionsSnapshot() {
       return;
     }
 
-    if (!response.success) {
-      failed = true;
-      loading = false;
-      renderConnections();
-      return;
+    if (attempts > 0 && failures === attempts && !singboxSocketHealthy()) {
+      noteConnectionsPollFailed();
     }
-
-    applyConnectionsPayload(normalizeConnectionsPayload(response.data));
   } catch (error) {
     if (
       !monitoringMounted ||
@@ -1588,12 +1783,21 @@ async function pollConnectionsSnapshot() {
     }
 
     logger.error('[MONITORING]', 'connections polling failed', error);
-    failed = true;
-    loading = false;
-    renderConnections();
+    if (!singboxSocketHealthy()) {
+      noteConnectionsPollFailed();
+    }
   } finally {
     pollingConnections = false;
   }
+}
+
+function noteConnectionsPollFailed() {
+  loading = false;
+  if (activeConnections.size > 0 || closedConnections.size > 0) {
+    return;
+  }
+  failed = true;
+  renderConnections();
 }
 
 function startConnectionsPolling() {
@@ -1621,6 +1825,7 @@ async function connectToConnectionsSocket(updatesId: number) {
   }
 
   connectionsSocketUrl = `${getClashWsUrl()}/connections?token=${clashApiSecret}`;
+  singboxSocketFailed = false;
 
   socket.subscribe(
     connectionsSocketUrl,
@@ -1632,8 +1837,9 @@ async function connectToConnectionsSocket(updatesId: number) {
         return;
       }
 
+      singboxSocketFailed = false;
       try {
-        applyConnectionsPayload(JSON.parse(msg) as ClashConnectionsPayload);
+        applyConnectionsPayload(JSON.parse(msg) as ClashConnectionsPayload, 'sing-box');
       } catch (error) {
         logger.error('[MONITORING]', 'connections socket parse failed', error);
       }
@@ -1648,9 +1854,13 @@ async function connectToConnectionsSocket(updatesId: number) {
         return;
       }
 
-      failed = true;
-      loading = false;
-      renderConnections();
+      if (singboxSocketFailed) {
+        return;
+      }
+
+      singboxSocketFailed = true;
+      stopConnectionsUpdates();
+      startConnectionsUpdates();
     },
   );
 }
@@ -1660,16 +1870,40 @@ function startConnectionsUpdates() {
     return;
   }
 
-  if (isXrayRoutingEngine() || !canUseDirectClashApi()) {
-    startConnectionsPolling();
+  const key = connectionSourcesKey();
+  if (key === activeSourcesKey) {
     return;
   }
 
-  const updatesId = ++connectionsUpdatesId;
-  void connectToConnectionsSocket(updatesId);
+  if (activeSourcesKey) {
+    stopConnectionsUpdates();
+  }
+
+  activeSourcesKey = key;
+  const planes = monitoringPlanes();
+  const singboxSocket =
+    planes.singbox && canUseDirectClashApi() && !singboxSocketFailed;
+
+  if (singboxSocket) {
+    const updatesId = ++connectionsUpdatesId;
+    void connectToConnectionsSocket(updatesId);
+  }
+
+  if (planes.xray || (planes.singbox && !singboxSocket)) {
+    startConnectionsPolling();
+  }
+}
+
+function syncConnectionSources() {
+  if (!monitoringMounted || serviceAvailability !== 'running') {
+    return;
+  }
+
+  startConnectionsUpdates();
 }
 
 function stopConnectionsUpdates() {
+  activeSourcesKey = '';
   connectionsUpdatesId += 1;
 
   if (connectionsPollTimer) {
@@ -1695,8 +1929,11 @@ function setServiceAvailability(next: ServiceAvailability) {
     failed = false;
     startConnectionsUpdates();
   } else {
+    singboxSocketFailed = false;
     stopConnectionsUpdates();
-    pendingConnectionsPayload = null;
+    (Object.keys(pendingPlanePayloads) as ConnectionPlane[]).forEach((plane) => {
+      delete pendingPlanePayloads[plane];
+    });
 
     if (next === 'stopped') {
       loading = false;
@@ -1728,15 +1965,7 @@ function watchServiceState() {
         running: uiState.service.forkop.running,
       }),
     );
-
-    if (
-      serviceAvailability === 'running' &&
-      isXrayRoutingEngine() &&
-      !connectionsPollTimer
-    ) {
-      stopConnectionsUpdates();
-      startConnectionsPolling();
-    }
+    syncConnectionSources();
   });
 }
 
@@ -1751,7 +1980,12 @@ function resetMonitoringState() {
   monitoringPaused = false;
   monitoringPausedAt = null;
   serviceAvailability = 'loading';
-  pendingConnectionsPayload = null;
+  sectionUsesXray = false;
+  sectionUsesSingbox = false;
+  singboxSocketFailed = false;
+  (Object.keys(pendingPlanePayloads) as ConnectionPlane[]).forEach((plane) => {
+    delete pendingPlanePayloads[plane];
+  });
   activeConnections.clear();
   closedConnections.clear();
   closingConnectionIds.clear();

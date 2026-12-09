@@ -147,6 +147,65 @@ describe('provider diagnostics checks', () => {
     ).toBe(false);
   });
 
+  it('names a ready Xray Zapret2 outbound instead of sing-box', async () => {
+    mocks.getZapret2Status.mockResolvedValue({
+      success: true,
+      data: {
+        ...zapretOkData,
+        provider_path: '/usr/bin/nfqws2',
+        routing_plane: 'xray',
+        routes_configured: true,
+      },
+    });
+
+    await expect(runZapret2Check()).resolves.toBeUndefined();
+
+    const result = mocks.updateCheckStore.mock.calls.slice(-1)[0]?.[0];
+
+    expect(result).toMatchObject({
+      state: 'success',
+      description: 'Checks passed',
+    });
+    expect(result.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: 'success',
+          key: 'Zapret2 Xray outbound is configured',
+        }),
+      ]),
+    );
+  });
+
+  it('fails a Xray Zapret2 outbound when its route is missing', async () => {
+    mocks.getZapret2Status.mockResolvedValue({
+      success: true,
+      data: {
+        ...zapretOkData,
+        provider_path: '/usr/bin/nfqws2',
+        routing_plane: 'xray',
+        outbounds_configured: true,
+        routes_configured: false,
+      },
+    });
+
+    await expect(runZapret2Check()).resolves.toBeUndefined();
+
+    const result = mocks.updateCheckStore.mock.calls.slice(-1)[0]?.[0];
+
+    expect(result).toMatchObject({
+      state: 'error',
+      description: 'Checks failed',
+    });
+    expect(result.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: 'error',
+          key: 'Zapret2 Xray outbound is not configured',
+        }),
+      ]),
+    );
+  });
+
   it('removes ByeDPI route checks from the visible and aggregate status', async () => {
     mocks.getByedpiStatus.mockResolvedValue({
       success: true,

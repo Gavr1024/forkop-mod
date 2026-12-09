@@ -4,6 +4,8 @@ let fs = require("fs");
 let constants = require("core.constants");
 let uci_core = require("core.uci");
 let runtime_constants = require("singbox.constants");
+let engine = require("core.engine");
+let xray_constants = require("xray.constants");
 
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || constants.FORKOP_CONFIG_NAME || "forkop";
 const LIB_DIR = getenv("FORKOP_LIB") || "/usr/lib/forkop";
@@ -525,8 +527,50 @@ function has_route_rule(config, inbound, outbound) {
     return false;
 }
 
+function has_xray_freedom_outbound(config, tag, mark) {
+    for (let outbound in array_or_empty(config && config.outbounds)) {
+        if (type(outbound) != "object")
+            continue;
+        if (as_string(outbound.tag || "") != tag)
+            continue;
+        if (lc(as_string(outbound.protocol || "")) != "freedom")
+            continue;
+        let sockopt = object_or_empty(object_or_empty(outbound.streamSettings).sockopt);
+        if (int(sockopt.mark || 0) == int(mark))
+            return true;
+    }
+    return false;
+}
+
+function has_xray_tproxy_rule(config, outbound) {
+    for (let rule in array_or_empty(config && config.routing && config.routing.rules)) {
+        if (type(rule) != "object")
+            continue;
+        if (as_string(rule.outboundTag || "") != outbound)
+            continue;
+        if (value_contains(rule.inboundTag, xray_constants.XRAY_TPROXY_TAG) ||
+            value_contains(rule.inboundTag, xray_constants.XRAY_TPROXY6_TAG) ||
+            value_contains(rule.inboundTag, xray_constants.XRAY_TPROXY_FAKEIP_TAG) ||
+            value_contains(rule.inboundTag, xray_constants.XRAY_TPROXY_FAKEIP6_TAG))
+            return true;
+    }
+    return false;
+}
+
+function xray_primary_plane() {
+    try {
+        return engine.is_xray_primary();
+    }
+    catch (e) {
+        return false;
+    }
+}
+
 function runtime_config_status(cfg, sections) {
-    let config_path = option(uci_settings(), "config_path", "");
+    let xray_primary = xray_primary_plane();
+    let config_path = xray_primary
+        ? xray_constants.XRAY_CONFIG
+        : option(uci_settings(), "config_path", "");
     let config = read_json_file(config_path);
     let rules_configured = length(sections) > 0;
     let outbounds_configured = rules_configured;
@@ -534,19 +578,29 @@ function runtime_config_status(cfg, sections) {
 
     let index_value = 1;
     for (let section in sections) {
-        let outbound = runtime_tag(section_name(section), "out");
         let mark = route_mark_value(cfg, index_value);
-        if (!has_direct_mark_outbound(config, outbound, mark))
-            outbounds_configured = false;
-        if (!has_route_rule(config, SB_TPROXY_INBOUND_TAG, outbound))
-            routes_configured = false;
+        if (xray_primary) {
+            let outbound = xray_constants.outbound_tag(section_name(section));
+            if (!has_xray_freedom_outbound(config, outbound, mark))
+                outbounds_configured = false;
+            if (!has_xray_tproxy_rule(config, outbound))
+                routes_configured = false;
+        }
+        else {
+            let outbound = runtime_tag(section_name(section), "out");
+            if (!has_direct_mark_outbound(config, outbound, mark))
+                outbounds_configured = false;
+            if (!has_route_rule(config, SB_TPROXY_INBOUND_TAG, outbound))
+                routes_configured = false;
+        }
         index_value++;
     }
 
     return {
         rules_configured,
         outbounds_configured,
-        routes_configured
+        routes_configured,
+        routing_plane: xray_primary ? "xray" : "sing-box"
     };
 }
 
@@ -633,6 +687,7 @@ function status_json(cfg) {
         conflict,
         outbounds_configured: config_state.outbounds_configured,
         routes_configured: config_state.routes_configured,
+        routing_plane: config_state.routing_plane,
         status_message: message
     };
 

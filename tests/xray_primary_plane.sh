@@ -70,7 +70,7 @@ extract_fn "$XRAY_RT" "nft_chain_bytes" | grep -F 'nft' >/dev/null ||
   fail "Xray stats must fall back to nft counters when the API is empty"
 grep -Fq 'get_xray_connections' "$ROOT_DIR/forkop/files/usr/bin/forkop" ||
   fail "forkop CLI must expose get_xray_connections"
-extract_fn "$XRAY_RT" "connections_json" | grep -F 'nf_conntrack' >/dev/null ||
+extract_fn "$XRAY_RT" "monitored_connections" | grep -F 'nf_conntrack' >/dev/null ||
   fail "Xray monitoring must read conntrack when Clash API is the sidecar"
 extract_fn "$XRAY_RT" "filter_conntrack" | grep -F 'awk' >/dev/null ||
   fail "Xray monitoring must filter conntrack in awk before the ucode scan"
@@ -78,8 +78,26 @@ extract_fn "$XRAY_RT" "conntrack_filter_script" | grep -F 'dport=1602' >/dev/nul
   fail "conntrack prefilter must keep TPROXY :1602 rows"
 extract_fn "$XRAY_RT" "conntrack_is_forkop" | grep -F 'XRAY_TPROXY_PORT' >/dev/null ||
   fail "Xray monitoring must keep TPROXY redirected conntrack (dst 127.0.0.1:1602), not only FakeIP/mark"
-extract_fn "$XRAY_RT" "connections_json" | grep -F 'access[' >/dev/null ||
+extract_fn "$XRAY_RT" "conntrack_is_forkop" | grep -F 'first_local_dport' >/dev/null ||
+  fail "Xray-only monitoring must match the original local redirect port, not a dport substring"
+extract_fn "$XRAY_RT" "monitored_connections" | grep -F 'access[' >/dev/null ||
   fail "Xray monitoring must keep unmarked conntrack rows that still match the access log"
+extract_fn "$XRAY_RT" "monitored_connections" | grep -F 'started_unix' >/dev/null ||
+  fail "Xray monitoring must send a router unix start time"
+extract_fn "$XRAY_RT" "access_handed_to_singbox" | grep -F 'SINGBOX_SIDECAR_TAG' >/dev/null ||
+  fail "mixed monitoring must ignore sing-box sidecar flows in the Xray list"
+extract_fn "$XRAY_RT" "access_handed_to_singbox" | grep -F 'sb-full-' >/dev/null ||
+  fail "mixed monitoring must ignore fully routed sing-box handoffs"
+extract_fn "$XRAY_RT" "monitored_connections" | grep -F 'access_handed_to_singbox' >/dev/null ||
+  fail "an explicit sing-box detour must drop the row even when a private Xray port matches"
+extract_fn "$XRAY_RT" "xray_private_conntrack" | grep -F 'is_xray_primary' >/dev/null ||
+  fail "ports 1603 and 1605 belong to Xray only when Xray owns TPROXY"
+extract_fn "$XRAY_RT" "xray_private_conntrack" | grep -F 'is_loopback_dest' >/dev/null ||
+  fail "ports 1603 and 1605 count only on the original loopback tuple"
+extract_fn "$XRAY_RT" "close_all_connections_json" | grep -F 'monitoring_shares_conntrack' >/dev/null ||
+  fail "mixed close-all must not use the shared FakeIP mark"
+extract_fn "$XRAY_RT" "close_all_connections_json" | grep -F 'conntrack -D --mark' >/dev/null ||
+  fail "Xray-only close-all must still delete FakeIP-marked conntrack"
 extract_fn "$XRAY_RT" "select_outbound_json" | grep -F 'override_balancer_tag' >/dev/null ||
   fail "manual Xray server switch must retarget the section balancer without restarting"
 extract_fn "$XRAY_RT" "override_balancer_tag" | grep -F 'api' >/dev/null ||
@@ -420,8 +438,10 @@ extract_fn "$XRAY_GEN" "apply_primary_plane" | grep -F 'singbox_sidecar_outbound
   fail "Xray plane must always emit the sing-box SOCKS outbound (bypass/zapret/community lists)"
 extract_fn "$XRAY_GEN" "apply_primary_plane" | grep -F 'primary_dns_config' >/dev/null ||
   fail "Xray plane must build DNS from settings, not a hardcoded UDP address"
-extract_fn "$XRAY_GEN" "primary_dns_config" | grep -F 'FAKEIP_INET6_RANGE' >/dev/null ||
-  fail "Xray FakeDNS is IPv4-only; IPv6 FakeIP range is missing"
+extract_fn "$XRAY_GEN" "primary_dns_config" | grep -F 'FAKEIP_INET4_POOL' >/dev/null ||
+  fail "Xray FakeDNS IPv4 pool must stay inside 198.18.0.0/16 so every address maps back to a name"
+extract_fn "$XRAY_GEN" "primary_dns_config" | grep -F 'FAKEIP_INET6_ISSUED' >/dev/null ||
+  fail "Xray FakeDNS must issue 2001:2::/48, the IPv6 addresses clients actually receive"
 extract_fn "$XRAY_GEN" "xray_dns_server_address" | grep -F 'https://' >/dev/null ||
   fail "Xray plane must map dns_type=doh to https:// DNS servers"
 extract_fn "$XRAY_GEN" "xray_dns_server_address" | grep -F 'tls://' >/dev/null ||
