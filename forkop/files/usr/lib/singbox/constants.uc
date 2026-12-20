@@ -33,6 +33,7 @@ const REDIRECT_INBOUND_ADDRESS = "127.0.0.1";
 const REDIRECT_INBOUND_PORT = 1604;
 const DIRECT_OUTBOUND_TAG = "direct-out";
 const BYPASS_OUTBOUND_TAG = "bypass-out";
+const BLOCK_OUTBOUND_TAG = "block-unmatched";
 const OUTBOUND_MARK = 134217728;
 const FAKEIP_INET4_RANGE = "198.18.0.0/15";
 const FAKEIP_INET6_RANGE = "fc00::/18";
@@ -66,7 +67,8 @@ const RESERVED_TAGS = {
     [XRAY_PLANE_MIXED_INBOUND_TAG]: true,
     [REDIRECT_INBOUND_TAG]: true,
     [DIRECT_OUTBOUND_TAG]: true,
-    [BYPASS_OUTBOUND_TAG]: true
+    [BYPASS_OUTBOUND_TAG]: true,
+    [BLOCK_OUTBOUND_TAG]: true
 };
 
 function as_string(value) {
@@ -130,6 +132,7 @@ return {
     REDIRECT_INBOUND_PORT,
     DIRECT_OUTBOUND_TAG,
     BYPASS_OUTBOUND_TAG,
+    BLOCK_OUTBOUND_TAG,
     OUTBOUND_MARK,
     FAKEIP_INET4_RANGE,
     FAKEIP_INET6_RANGE,

@@ -791,6 +791,26 @@ msgstr ""
 msgid "DNS server used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup."
 msgstr ""
 
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:701
+msgid "DNS server used to obtain IP addresses for upstream DNS and proxies. Ordinary sing-box and tiny switch to the next server after a timeout. Xray and sing-box extended use the query mode below."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:713
+msgid "DNS query mode"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:715
+msgid "All at once: every selected server is asked together and the first answer is used. One after another: the next server is asked only when the previous one does not answer. Ordinary sing-box and tiny keep their own timeout switch."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:718
+msgid "All at once"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:719
+msgid "One after another"
+msgstr ""
+
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:173
 msgid "DNS Servers"
 msgstr ""

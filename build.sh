@@ -271,7 +271,7 @@ EOF
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 FORKOP_LIB=/usr/lib/forkop ucode -L /usr/lib/forkop /usr/lib/forkop/config/migration.uc migrate || exit $?
-/usr/bin/forkop package_postinst
+FORKOP_BYTECODE_VALIDATION_TTL=0 /usr/bin/forkop package_postinst
 EOF
 
   cat > "$control_dir/prerm" <<'EOF'
@@ -408,7 +408,7 @@ EOF
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 FORKOP_LIB=/usr/lib/forkop ucode -L /usr/lib/forkop /usr/lib/forkop/config/migration.uc migrate || exit $?
-/usr/bin/forkop package_postinst
+FORKOP_BYTECODE_VALIDATION_TTL=0 /usr/bin/forkop package_postinst
 EOF
 
   cat > "$scripts_dir/backend-pre-deinstall.sh" <<'EOF'
@@ -429,7 +429,7 @@ EOF
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 FORKOP_LIB=/usr/lib/forkop ucode -L /usr/lib/forkop /usr/lib/forkop/config/migration.uc migrate || exit $?
-/usr/bin/forkop package_postinst
+FORKOP_BYTECODE_VALIDATION_TTL=0 /usr/bin/forkop package_postinst
 EOF
 
   chmod 0755 "$scripts_dir"/backend-*.sh

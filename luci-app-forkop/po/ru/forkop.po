@@ -1031,6 +1031,18 @@ msgstr "Список не скачался: %s"
 msgid "List file is empty: %s"
 msgstr "Файл списка пустой: %s"
 
+msgid "Cannot read the list: %s. The .srs format is newer than this router supports."
+msgstr "Список не читается: %s. Формат .srs новее, чем понимает роутер."
+
+msgid "Cannot read the list: %s"
+msgstr "Список не читается: %s"
+
+msgid "List was cut: %s. Only the first 8000 entries are used"
+msgstr "Список обрезан: %s. В маршрут попали первые 8000 записей"
+
+msgid "List was not applied in full: %s. Combined and exception rules were skipped"
+msgstr "Список применён не весь: %s. Правила «и» и «кроме» пропущены"
+
 msgid "Limit: download %s, upload %s"
 msgstr "Ограничение: загрузка %s, отдача %s"
 
@@ -1238,6 +1250,21 @@ msgstr "DNS-сервер, который будет использовать р�
 msgid "DNS server used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup."
 msgstr "DNS-сервер для получения IP вышестоящих DNS и прокси. Если выбрать несколько, то при таймауте произойдёт переключение на резервный."
 
+msgid "DNS server used to obtain IP addresses for upstream DNS and proxies. Ordinary sing-box and tiny switch to the next server after a timeout. Xray and sing-box extended use the query mode below."
+msgstr "DNS-сервер для получения IP вышестоящих DNS и прокси. Обычный sing-box и tiny при таймауте переключаются на следующий сервер. Xray и sing-box extended используют режим запроса ниже."
+
+msgid "DNS query mode"
+msgstr "Режим запроса DNS"
+
+msgid "All at once: every selected server is asked together and the first answer is used. One after another: the next server is asked only when the previous one does not answer. Ordinary sing-box and tiny keep their own timeout switch."
+msgstr "Все сразу: выбранные серверы спрашиваются вместе и берётся первый ответ. По очереди: следующий сервер спрашивается, только если предыдущий не ответил. Обычный sing-box и tiny переключаются по своему таймауту."
+
+msgid "All at once"
+msgstr "Все сразу"
+
+msgid "One after another"
+msgstr "По очереди"
+
 msgid "DNS Servers"
 msgstr "DNS-серверы"
 
@@ -1249,6 +1276,18 @@ msgstr "Раздавать устройствам IPv6 провайдера"
 
 msgid "If devices on the local network have no IPv6 of their own, turn this on. The router gives them an address from the provider, and they can open sites over IPv6. Traffic still goes through Forkop and the proxy, not straight to the internet. While this is off or Forkop is stopped, nothing changes and the router's previous IPv6 settings stay."
 msgstr "Если у устройств в локальной сети нет своего IPv6, включите эту галку. Роутер выдаст им адрес провайдера, и они смогут открывать сайты по IPv6. Трафик всё равно идёт через Forkop и прокси, а не напрямую в интернет. Пока галка выключена или Forkop остановлен, ничего не меняется: остаются прежние настройки роутера."
+
+msgid "Send all traffic through the engine"
+msgstr "Пропускать весь трафик через движок"
+
+msgid "All internet traffic from phones and computers goes through Forkop first. A site that belongs to a section follows that section. Everything else opens directly. Devices on the home network, the router page and excluded devices are left alone."
+msgstr "Весь интернет с телефонов и компьютеров сначала попадает в Forkop. Сайт из секции идёт по её правилу. Остальные открываются напрямую. Домашние устройства, страница роутера и исключённые устройства не затрагиваются."
+
+msgid "Block traffic outside sections"
+msgstr "Блокировать трафик вне секций"
+
+msgid "A site that is not in any section does not open. Sections, lists and bypass keep working as before."
+msgstr "Сайт, которого нет ни в одной секции, не открывается. Секции, списки и обход работают как раньше."
 
 msgid "DNS through proxy"
 msgstr "DNS через прокси"
@@ -2215,6 +2254,72 @@ msgstr "Своя стратегия"
 
 msgid "Generate a strategy"
 msgstr "Сгенерировать стратегию"
+
+msgid "Fakes and cuts both a plain HTTP request and TLS. Also sends a fake for QUIC."
+msgstr "Подделывает и режет запрос по обычному HTTP и по TLS. Для QUIC тоже отправляет подделку."
+
+msgid "Fakes and cuts both a plain HTTP request and TLS."
+msgstr "Подделывает и режет запрос по обычному HTTP и по TLS."
+
+msgid "Fakes TLS and cuts it. Also sends a fake for QUIC."
+msgstr "Подделывает TLS и режет его. Для QUIC тоже отправляет подделку."
+
+msgid "Fakes the first TLS message and cuts it into pieces."
+msgstr "Подделывает первое сообщение TLS и режет его на части."
+
+msgid "Cuts the first TLS message into pieces."
+msgstr "Режет первое сообщение TLS на части."
+
+msgid "Fakes the first TLS message."
+msgstr "Подделывает первое сообщение TLS."
+
+msgid "Fakes and cuts a plain HTTP request."
+msgstr "Подделывает и режет обычный HTTP-запрос."
+
+msgid "Cuts a plain HTTP request."
+msgstr "Режет обычный HTTP-запрос."
+
+msgid "Fakes a plain HTTP request."
+msgstr "Подделывает обычный HTTP-запрос."
+
+msgid "Also sends a fake for QUIC."
+msgstr "Для QUIC тоже отправляет подделку."
+
+msgid "Sends a fake for QUIC."
+msgstr "Для QUIC отправляет подделку."
+
+msgid "Changes the QUIC packet length."
+msgstr "Для QUIC меняет длину пакета."
+
+msgid "Also changes the QUIC packet length."
+msgstr "Ещё меняет длину пакета QUIC."
+
+msgid "Could not tell what this strategy does."
+msgstr "Не удалось понять, что делает эта строка."
+
+msgid "changes the TCP window"
+msgstr "меняет окно TCP"
+
+msgid "puts data in the first packet"
+msgstr "кладёт данные в первый пакет"
+
+msgid "changes the HTTP letter case"
+msgstr "меняет регистр HTTP"
+
+msgid "adds a letter outside the packet"
+msgstr "добавляет букву вне пакета"
+
+msgid " and "
+msgstr " и "
+
+msgid "Also "
+msgstr "Ещё "
+
+msgid "%s and %s"
+msgstr "%s и %s"
+
+msgid "Also %s."
+msgstr "Ещё %s."
 
 msgid "Forkop standard"
 msgstr "Стандарт Forkop"

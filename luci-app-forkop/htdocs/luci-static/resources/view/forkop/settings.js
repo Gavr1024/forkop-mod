@@ -605,7 +605,7 @@ function createSettingsContent(section, capabilities) {
     "dns_server",
     _("DNS Servers"),
     _(
-      "Main DNS server. If multiple servers are selected, a timeout switches to a backup.",
+      "Main DNS server. Ordinary sing-box and tiny switch to the next server after a timeout. Xray and sing-box extended use the query mode below.",
     ),
   );
   configureDnsList(dnsOption, main.DNS_SERVER_OPTIONS, "77.88.8.8");
@@ -698,7 +698,7 @@ function createSettingsContent(section, capabilities) {
     "bootstrap_dns_server",
     _("Bootstrap DNS Servers"),
     _(
-      "DNS server used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup.",
+      "DNS server used to obtain IP addresses for upstream DNS and proxies. Ordinary sing-box and tiny switch to the next server after a timeout. Xray and sing-box extended use the query mode below.",
     ),
   );
   configureDnsList(
@@ -708,6 +708,53 @@ function createSettingsContent(section, capabilities) {
   );
 
   o = section.option(
+    form.ListValue,
+    "dns_query_mode",
+    _("DNS query mode"),
+    _(
+      "All at once: every selected server is asked together and the first answer is used. One after another: the next server is asked only when the previous one does not answer. Ordinary sing-box and tiny keep their own timeout switch.",
+    ),
+  );
+  o.value("parallel", _("All at once"));
+  o.value("sequential", _("One after another"));
+  o.default = "parallel";
+  o.rmempty = false;
+  o.retain = true;
+  {
+    const previousDepends = o.checkDepends;
+    o.checkDepends = function (section_id) {
+      const xray = isXrayRoutingEngine(currentRoutingEngine());
+      const extended = Boolean(capabilities && capabilities.singBoxExtended);
+      if (!xray && !extended) {
+        return false;
+      }
+      if (
+        optionListValues(dnsOption, section_id).length < 2 &&
+        optionListValues(bootstrapOption, section_id).length < 2
+      ) {
+        return false;
+      }
+      return typeof previousDepends === "function"
+        ? previousDepends.call(this, section_id)
+        : true;
+    };
+  }
+
+  function hideDnsFailoverOnExtended(option) {
+    const previous = option.checkDepends;
+    option.retain = true;
+    option.checkDepends = function (section_id) {
+      if (capabilities && capabilities.singBoxExtended) {
+        return false;
+      }
+      return typeof previous === "function"
+        ? previous.call(this, section_id)
+        : true;
+    };
+    return option;
+  }
+
+  o = section.option(
     form.Value,
     "dns_check_interval",
     _("DNS Check Interval"),
@@ -715,6 +762,7 @@ function createSettingsContent(section, capabilities) {
   );
   configureDnsDuration(o, "10s", dnsOption, bootstrapOption);
   restrictRoutingEngine(o, "sing-box");
+  hideDnsFailoverOnExtended(o);
 
   o = section.option(
     form.Value,
@@ -735,6 +783,7 @@ function createSettingsContent(section, capabilities) {
   };
   configureDnsFailoverVisibility(o, dnsOption, bootstrapOption);
   restrictRoutingEngine(o, "sing-box");
+  hideDnsFailoverOnExtended(o);
 
   o = section.option(
     form.Value,
@@ -744,6 +793,7 @@ function createSettingsContent(section, capabilities) {
   );
   configureDnsDuration(o, "60s", dnsOption, bootstrapOption);
   restrictRoutingEngine(o, "sing-box");
+  hideDnsFailoverOnExtended(o);
 
   o = section.option(
     form.Value,
@@ -755,6 +805,7 @@ function createSettingsContent(section, capabilities) {
   );
   configureDnsDuration(o, "2s", dnsOption, bootstrapOption);
   restrictRoutingEngine(o, "sing-box");
+  hideDnsFailoverOnExtended(o);
 
   o = section.option(
     form.Value,
@@ -843,6 +894,29 @@ function createSettingsContent(section, capabilities) {
   );
   o.default = "0";
   o.rmempty = false;
+
+  o = section.option(
+    form.Flag,
+    "capture_all",
+    _("Send all traffic through the engine"),
+    _(
+      "All internet traffic from phones and computers goes through Forkop first. A site that belongs to a section follows that section. Everything else opens directly. Devices on the home network, the router page and excluded devices are left alone.",
+    ),
+  );
+  o.default = "0";
+  o.rmempty = false;
+
+  o = section.option(
+    form.Flag,
+    "block_unmatched",
+    _("Block traffic outside sections"),
+    _(
+      "A site that is not in any section does not open. Sections, lists and bypass keep working as before.",
+    ),
+  );
+  o.default = "0";
+  o.rmempty = false;
+  o.depends("capture_all", "1");
 
   o = section.option(
     form.Flag,

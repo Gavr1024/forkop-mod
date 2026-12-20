@@ -75,6 +75,10 @@ if (!source.slice(sourceIpOption, fullyRoutedOption).includes("dependsOnRuleCond
 if (!source.slice(fullyRoutedOption, portsOption).includes('fullyRoutedOption.depends("action", "dns")')) {
   fail("DNS action must expose forced device routing");
 }
+if (!source.slice(sourceIpOption, fullyRoutedOption).includes("hideDnsDeviceMatchOnXray(sourceIpOption)") ||
+    !source.slice(fullyRoutedOption, portsOption).includes("hideDnsDeviceMatchOnXray(fullyRoutedOption)")) {
+  fail("Xray DNS sections must hide the device filter and forced routing");
+}
 if (!source.slice(fullyRoutedOption, portsOption).includes("makeDeviceOptionsExclusive(sourceIpOption, fullyRoutedOption)")) {
   fail("device filter and forced routing must be mutually exclusive");
 }

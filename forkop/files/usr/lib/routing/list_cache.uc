@@ -903,7 +903,7 @@ function curl_fetch(url, output_path, proxy_address, timeout_seconds) {
     let args = [
         "curl", "-sS", "-L", "--fail", "--retry", "2",
         "--max-time", "" + int(timeout_seconds || 45),
-        "-A", "forkop-list-cache/1.0.20",
+        "-A", "forkop-list-cache/1.0.21",
         "-o", output_path,
         "--url", as_string(url)
     ];
@@ -1783,8 +1783,71 @@ function decorate_item(item) {
     };
 }
 
+function srs_reference(reference, assume_binary) {
+    reference = trim_string(reference);
+    if (reference == "")
+        return "";
+    let ext = singbox_rulesets.file_extension(reference);
+    if (ext != "srs" && !(assume_binary && ext == ""))
+        return "";
+    let path = reference;
+    if (substr(reference, 0, 1) != "/")
+        path = usable_local_path(reference);
+    if (path == "" || file_size(path) <= 0)
+        return "";
+    return path;
+}
+
+function note_srs_kind(version_names, broken_names, truncated_names, partial_names, label, kind) {
+    if (kind == "version")
+        push(version_names, label);
+    else if (kind == "broken")
+        push(broken_names, label);
+    else if (kind == "truncated")
+        push(truncated_names, label);
+    else if (kind == "partial")
+        push(partial_names, label);
+    else if (kind == "truncated-partial") {
+        push(truncated_names, label);
+        push(partial_names, label);
+    }
+}
+
+function push_unread(version_names, broken_names, truncated_names, partial_names, seen, reference, assume_binary, needed) {
+    if (!needed)
+        return;
+    let path = srs_reference(reference, assume_binary);
+    if (path == "" || seen[path])
+        return;
+    seen[path] = true;
+    let kind = "";
+    try {
+        kind = require("xray.srs").problem(path);
+    }
+    catch (e) {
+        kind = "";
+    }
+    note_srs_kind(version_names, broken_names, truncated_names, partial_names, reference, kind);
+}
+
+function push_named_srs(version_names, broken_names, truncated_names, partial_names, seen, label, path) {
+    path = as_string(path);
+    if (path == "" || seen[path])
+        return;
+    seen[path] = true;
+    let kind = "";
+    try {
+        kind = require("xray.srs").problem(path);
+    }
+    catch (e) {
+        kind = "";
+    }
+    note_srs_kind(version_names, broken_names, truncated_names, partial_names, label, kind);
+}
+
 function section_list_warnings() {
     let warnings = [];
+    let xray = connections.is_xray_primary();
     for (let section in uci_core.section_objects(CONFIG_NAME, "section")) {
         section = object_or_empty(section);
         let name = option(section, ".name", "");
@@ -1792,7 +1855,12 @@ function section_list_warnings() {
             continue;
         let missing = [];
         let empty = [];
+        let unread_version = [];
+        let unread = [];
+        let truncated = [];
+        let partial = [];
         let seen = {};
+        let seen_srs = {};
         for (let item in section_list_items(section)) {
             if (type(item) != "object")
                 continue;
@@ -1806,12 +1874,34 @@ function section_list_warnings() {
             else if (status == "absent")
                 push(empty, label);
         }
-        if (length(missing) == 0 && length(empty) == 0)
+        for (let reference in connections.rule_sets(section))
+            push_unread(unread_version, unread, truncated, partial, seen_srs, reference, true, xray);
+        for (let reference in connections.rule_sets_with_subnets(section))
+            push_unread(unread_version, unread, truncated, partial, seen_srs, reference, true, true);
+        for (let reference in connections.whitespace_list_value(section, "domain_ip_lists"))
+            push_unread(unread_version, unread, truncated, partial, seen_srs, reference, false, xray);
+        if (xray) {
+            for (let community in connections.community_lists(section)) {
+                let path = "";
+                try {
+                    path = require("xray.geodata").community_srs_path(community);
+                }
+                catch (e) {
+                    path = "";
+                }
+                push_named_srs(unread_version, unread, truncated, partial, seen_srs, community, path);
+            }
+        }
+        if (length(missing) == 0 && length(empty) == 0 && length(unread_version) == 0 && length(unread) == 0 && length(truncated) == 0 && length(partial) == 0)
             continue;
         push(warnings, {
             section: name,
             missing: missing,
-            empty: empty
+            empty: empty,
+            unread_version: unread_version,
+            unread: unread,
+            truncated: truncated,
+            partial: partial
         });
     }
     return warnings;

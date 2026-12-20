@@ -1213,7 +1213,7 @@ async function withTimeout(promise, timeoutMs, operationName, timeoutMessage = _
 
 // src/constants.ts
 var FORKOP_UCI_PACKAGE = "forkop";
-var FORKOP_LUCI_APP_VERSION = "1.0.20";
+var FORKOP_LUCI_APP_VERSION = "1.0.21";
 var FORKOP_ACTION_PROVIDERS_AVAILABILITY_EVENT = "forkop:action-providers-availability";
 var FAKEIP_CHECK_DOMAIN = "fakeip.podkop.fyi";
 var IP_CHECK_DOMAIN = "ip.podkop.fyi";
@@ -2630,6 +2630,8 @@ function renderDefaultState({
     ]);
   }
   const groupedNodes = subscriptionGroupingEnabled() ? groupedSubscriptionNodes() : null;
+  const trafficOnly = section.trafficOnly === true;
+  const localBypass = section.action === "byedpi" || section.action === "zapret" || section.action === "zapret2";
   return E("div", { class: "fkp_dashboard-page__outbound-section" }, [
     // Title with test latency
     E("div", { class: "fkp_dashboard-page__outbound-section__title-section" }, [
@@ -2640,14 +2642,14 @@ function renderDefaultState({
         },
         [section.displayName, renderCoreBadge(section.proxyCore)]
       ),
-      E(
+      trafficOnly ? E("div", { class: "fkp_dashboard-page__outbound-section__title-section__actions" }) : E(
         "div",
         {
           class: "fkp_dashboard-page__outbound-section__title-section__actions"
         },
         [
-          ...renderXraySectionActions(section),
-          ...[E(
+          ...(localBypass ? [] : renderXraySectionActions(section)),
+          ...(localBypass ? [] : [E(
             "button",
             {
               type: "button",
@@ -2661,7 +2663,7 @@ function renderDefaultState({
               }
             },
             excludedEntriesFor(section).length ? `${_("Excluded")} (${excludedEntriesFor(section).length})` : _("Excluded")
-          )],
+          )]),
           ...subscriptionUpdateAction ? [subscriptionUpdateAction] : [],
           ...(section.subscriptionSourceCount || 0) > 1 ? [E(
             "label",
@@ -2727,9 +2729,11 @@ function renderDefaultState({
       formatSectionTraffic(store.get().sectionTraffic?.[section.sectionName])
     ),
     speedLimitCard(section.sectionName),
-    groupedNodes || E("div", { class: "fkp_dashboard-page__outbound-grid" }, [
-      ...metadataNodes,
-      ...visibleOutbounds.map((outbound) => renderOutbound(outbound))
+    ...(trafficOnly ? [] : [
+      groupedNodes || E("div", { class: "fkp_dashboard-page__outbound-grid" }, [
+        ...metadataNodes,
+        ...visibleOutbounds.map((outbound) => renderOutbound(outbound))
+      ])
     ])
   ]);
 }
@@ -4126,7 +4130,7 @@ function isConnectionAction(action) {
   );
 }
 function isDashboardAction(action) {
-  return isConnectionAction(action) || action === "byedpi";
+  return isConnectionAction(action) || action === "byedpi" || action === "zapret" || action === "zapret2";
 }
 function hasSubscriptionSources(section) {
   return getSubscriptionSourceCount(section) > 0;
@@ -6271,6 +6275,31 @@ async function getDashboardSections(options = {}) {
       const sectionName = section[".name"];
       const sectionAction = section.action;
       const proxyConfigType = getSectionProxyConfigType(section);
+      if (sectionAction === "zapret" || sectionAction === "zapret2") {
+        const outboundTag2 = getOutboundTagBySection(sectionName);
+        const probed = Object.prototype.hasOwnProperty.call(probeDelays, outboundTag2);
+        const delay = probed ? Math.max(0, Number(probeDelays[outboundTag2]) || 0) : 0;
+        return withProxyCore(section, routingEngine, {
+          withTagSelect: false,
+          code: outboundTag2,
+          sectionName,
+          displayName,
+          action: sectionAction,
+          latencyTestTimeout: "10000",
+          outbounds: [
+            {
+              code: outboundTag2,
+              displayName: sectionAction === "zapret2" ? "Zapret2" : "Zapret",
+              latency: delay,
+              probeState: probed ? delay > 0 ? "alive" : "dead" : "",
+              type: sectionAction === "zapret2" ? "Zapret2" : "Zapret",
+              selected: true,
+              canCopyLink: false,
+              runtimeAvailable: true
+            }
+          ]
+        });
+      }
       if (sectionAction === "byedpi") {
         const outboundTag2 = getOutboundTagBySection(sectionName);
         const probed = Object.prototype.hasOwnProperty.call(probeDelays, outboundTag2);
@@ -8528,14 +8557,29 @@ function connectionTrafficTags(connection) {
   }
   return tags;
 }
+function tagMatchesSection(name, tag) {
+  const prefix = `${name}-`;
+  return tag === `${prefix}out` || tag === `fullroute-in-${name}` || tag === `sb-full-${name}` || tag.startsWith(prefix);
+}
 function matchingSectionNames(tags, names) {
-  return names.filter((name) => {
-    const prefix = `${name}-`;
-    const selector = `${prefix}out`;
-    const fullroute = `fullroute-in-${name}`;
-    const sidecar = `sb-full-${name}`;
-    return tags.some((tag) => tag === selector || tag === fullroute || tag === sidecar || tag.startsWith(prefix));
+  const found = [];
+  const seen = {};
+  tags.forEach((tag) => {
+    let best = "";
+    names.forEach((name) => {
+      if (!tagMatchesSection(name, tag)) {
+        return;
+      }
+      if (name.length > best.length) {
+        best = name;
+      }
+    });
+    if (best && !seen[best]) {
+      seen[best] = true;
+      found.push(best);
+    }
   });
+  return found;
 }
 function applySingboxConnectionTraffic(snapshot) {
   if (sectionTrafficOwner === "poll") {

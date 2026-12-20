@@ -278,6 +278,10 @@ assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\
 assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\ttcp\tdport\t53\treturn' "router output intercept skips DNS"
 assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\tmeta\tmark\t&\t0x00200000\t==\t0x00200000\treturn' "router output intercept skips outbound mark"
 assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\tmeta\tmark\t&\t0x10000000\t==\t0x10000000\tcounter\treturn' "router output intercept skips ByeDPI egress mark"
+assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\tmeta\tmark\t&\t0x01000000\t==\t0x01000000\treturn' "router output intercept skips Zapret mark"
+assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\tmeta\tmark\t&\t0x02000000\t==\t0x02000000\treturn' "router output intercept skips Zapret2 mark"
+assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\tmeta\tmark\t&\t0x40000000\t==\t0x40000000\treturn' "router output intercept skips Zapret desync mark"
+assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\tmeta\tmark\t&\t0x20000000\t==\t0x20000000\treturn' "router output intercept skips Zapret postnat mark"
 assert_contains "$NFT_LOG" $'nft\tadd\trule\tinet\tForkopTable\toutput_redirect\tmeta\tl4proto\ttcp\tcounter\tredirect\tto\t:1604' "router output intercept redirects TCP"
 if grep -Fq $'network' "$NFT_LOG"; then
   fail "router output intercept must not mention inbound network field"

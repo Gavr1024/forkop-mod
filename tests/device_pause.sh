@@ -34,6 +34,11 @@ chmod 0755 "$WORK_DIR/bin/nft"
 pause() {
   FORKOP_DEVICE_PAUSE_FILE="$WORK_DIR/pauses.json" \
   FORKOP_DEVICE_PAUSE_NO_TIMER=1 \
+  FORKOP_DEVICE_PAUSE_NO_CONNTRACK=1 \
+  FORKOP_DEVICE_ROUTE_FILE="$WORK_DIR/routes.json" \
+  FORKOP_DEVICE_ROUTE_JUMP="$WORK_DIR/jump" \
+  FORKOP_DEVICE_ROUTE_NO_TIMER=1 \
+  FORKOP_DEVICE_ROUTE_NO_RELOAD=1 \
   FORKOP_NFT_LOG="$NFT_LOG" \
   PATH="$WORK_DIR/bin:$PATH" \
     ucode -L "$FORKOP_LIB" "$PAUSE" "$@"
@@ -76,5 +81,12 @@ printf '%s\n' "$cleared" | grep -Fq '2001:db8::20' &&
   fail "clear should remove the pause: $cleared"
 grep -Fq 'nft delete element inet ForkopTable forkop_paused6 { 2001:db8::20 }' "$NFT_LOG" ||
   fail "clear should remove the nft element"
+grep -Fq 'conntrack -D' "$PAUSE" ||
+  fail "pause must drop the device connections"
+
+printf '%s\n' '{ "items": [ { "ip": "192.168.1.40", "until": 0, "label": "Phone", "section": "home", "section_label": "Home", "action": "block" } ] }' >"$WORK_DIR/routes.json"
+pause add 192.168.1.40 15 Phone >/dev/null
+grep -Fq '192.168.1.40' "$WORK_DIR/routes.json" &&
+  fail "pause must remove a temporary route for the same device"
 
 printf 'device pause checks passed\n'

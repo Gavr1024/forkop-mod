@@ -55,7 +55,7 @@ define Package/forkop/postinst
 mkdir -p /lib/upgrade/keep.d /etc/forkop
 printf '%s\n' '/etc/forkop/' > /lib/upgrade/keep.d/forkop
 FORKOP_LIB=/usr/lib/forkop ucode -L /usr/lib/forkop /usr/lib/forkop/config/migration.uc migrate || exit $$?
-/usr/bin/forkop package_postinst
+FORKOP_BYTECODE_VALIDATION_TTL=0 /usr/bin/forkop package_postinst
 endef
 
 define Package/forkop/conffiles

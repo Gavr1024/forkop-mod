@@ -1104,9 +1104,73 @@ function preview_uses_core(action) {
     return action == "connection" || action == "proxy" || action == "outbound" || action == "vpn";
 }
 
-function finish_preview_section(section) {
+function preview_resolved_core(section, slot_engine) {
+    if (section.core == "xray" || section.core == "sing-box")
+        return section.core;
+    if (slot_engine == "xray" || slot_engine == "sing-box")
+        return slot_engine;
+    return "sing-box";
+}
+
+function preview_clear_connection_fields(section) {
+    section.servers = [];
+    section.subscriptions = [];
+    section.interfaces = [];
+    section.openconnect = [];
+    section.openvpn = [];
+    section.warp = [];
+    section.masque = [];
+    section.jsons = [];
+    section.xdrives = [];
+    section.urltest = [];
+    section.priority = [];
+    section.fallback = "";
+    section.mux = false;
+    section.finalmask = false;
+    section.sort = false;
+    section.mixed = false;
+    section.realip = false;
+    section.cascade_on = false;
+    section.cascade = "";
+    section.dashboard = "";
+}
+
+function preview_keep_current_fields(section, slot_engine) {
+    let action = lc(trim_string(section.action));
+    if (action != "dns") {
+        section.dns_type = "";
+        section.dns_server = "";
+        section.dns_answer = "";
+        section.dns_detour_on = false;
+        section.dns_via = "";
+    }
+    if (!preview_uses_core(action)) {
+        let mixed = section.mixed;
+        preview_clear_connection_fields(section);
+        section.core = "";
+        if ((action == "zapret" || action == "zapret2" || action == "byedpi") && slot_engine != "xray")
+            section.mixed = mixed;
+        return;
+    }
+    if (preview_resolved_core(section, slot_engine) == "xray") {
+        section.openconnect = [];
+        section.openvpn = [];
+        section.masque = [];
+        section.urltest = [];
+        section.priority = [];
+        section.mixed = false;
+    }
+    else {
+        section.mux = false;
+        section.finalmask = false;
+        section.xdrives = [];
+    }
+}
+
+function finish_preview_section(section, slot_engine) {
     if (section == null)
         return null;
+    preview_keep_current_fields(section, slot_engine);
     return {
         id: section.id,
         label: section.label,
@@ -1385,6 +1449,8 @@ function preview_slot(id) {
     let children = [];
     let current = null;
     let child = null;
+    let reading_settings = false;
+    let slot_engine = "";
     let seen = 0;
     let i = 0;
     let n = length(text);
@@ -1401,6 +1467,7 @@ function preview_slot(id) {
                 push(children, child);
             current = null;
             child = null;
+            reading_settings = false;
             i = preview_skip_gap(text, i);
             let kind = preview_read_word(text, i);
             i = kind.next;
@@ -1415,6 +1482,8 @@ function preview_slot(id) {
                     title = "#" + seen;
                 current = blank_preview_section(title);
             }
+            else if (kind.value == "settings")
+                reading_settings = true;
             else if (preview_child_bucket(kind.value) != "")
                 child = { bucket: preview_child_bucket(kind.value), owner: "", label: "", url: "" };
             continue;
@@ -1427,6 +1496,13 @@ function preview_slot(id) {
             i = preview_skip_tail(text, value.next);
             if (!value.present)
                 continue;
+            if (reading_settings && key.value == "routing_engine") {
+                let engine_name = lc(trim_string(value.value));
+                if (engine_name == "xray" || engine_name == "xray-core")
+                    slot_engine = "xray";
+                else if (engine_name == "sing-box" || engine_name == "singbox")
+                    slot_engine = "sing-box";
+            }
             if (current != null)
                 preview_add_items(current, key.value, value.value, word.value);
             else if (child != null) {
@@ -1468,7 +1544,7 @@ function preview_slot(id) {
     }
     let sections = [];
     for (let section in raw)
-        push(sections, finish_preview_section(section));
+        push(sections, finish_preview_section(section, slot_engine));
     for (let section in sections) {
         section.dns_via = preview_named(sections, section.dns_via);
         section.cascade = preview_named(sections, section.cascade);

@@ -411,14 +411,19 @@ extract_fn "$XRAY_GEN" "primary_dns_config" | grep -F 'dns_pinned_ip' >/dev/null
   fail "Xray hosts must pin DoQ/DoH3 names to real IPs"
 extract_fn "$LIB/singbox/dns.uc" "server_from_options" | grep -F 'dns_pinned_ip' >/dev/null ||
   fail "sing-box DoQ/DoH3 must dial a pinned IP with the certificate name in SNI"
-extract_fn "$NFT_APPLY" "nft_add_resolved_section_domains" | grep -F 'resolve_hosts' >/dev/null ||
-  fail "nft populate must resolve section domains in one batch"
+if extract_fn "$NFT_APPLY" "nft_add_resolved_section_domains" | grep -F 'resolve_hosts' >/dev/null; then
+  fail "nft must not snapshot inline domains to CDN addresses at startup"
+fi
 extract_fn "$NFT_APPLY" "resolve_host_is_fake_or_self" | grep -F '198.18.' >/dev/null ||
   fail "FakeIP answers must not be added to section nft sets"
-extract_fn "$NFT_APPLY" "nft_populate_runtime_set_for_section" | grep -F 'nft_add_resolved_section_domains' >/dev/null ||
-  fail "nft populate must add resolved inline domain IPs to the section set"
-extract_fn "$XRAY_GEN" "section_ip_matchers" | grep -F 'section_user_domain_hosts' >/dev/null ||
-  fail "Xray ip matchers must include resolved IPs of inline section domains"
+if extract_fn "$NFT_APPLY" "nft_populate_runtime_set_for_section" | grep -F 'nft_add_resolved_section_domains' >/dev/null; then
+  fail "nft populate must not add a frozen DNS snapshot of inline domains"
+fi
+extract_fn "$NFT_APPLY" "write_xray_dnsmasq_nftset_conf" | grep -F 'nftset=' >/dev/null ||
+  fail "live DNS answers must still fill the section nftset"
+if extract_fn "$XRAY_GEN" "section_ip_matchers" | grep -F 'resolve_hosts' >/dev/null; then
+  fail "Xray ip matchers must not snapshot inline domains to CDN addresses"
+fi
 extract_fn "$XRAY_GEN" "section_domain_matchers" | grep -F 'domain_keyword' >/dev/null ||
   fail "section_domain_matchers ignores domain_keyword"
 extract_fn "$XRAY_GEN" "section_domain_matchers" | grep -F 'domain_regex' >/dev/null ||
@@ -431,6 +436,26 @@ extract_fn "$XRAY_GEN" "as_xray_domain_matcher" | grep -F 'regexp:' >/dev/null |
   fail "regex matchers must use Xray regexp: prefix"
 extract_fn "$XRAY_GEN" "as_xray_domain_matcher" | grep -F 'domain:' >/dev/null ||
   fail "LuCI Domains field is a suffix list and must become Xray domain: not full:"
+extract_fn "$XRAY_GEN" "section_converted_lists" | grep -F 'seen_domains' >/dev/null ||
+  fail "large Xray lists must be deduped with a dictionary, not a full scan"
+extract_fn "$XRAY_GEN" "section_domain_matchers" | grep -F 'push_unique(result,' | grep -F ', seen)' >/dev/null ||
+  fail "section domain matchers must keep a seen dictionary"
+{
+  tmp="$(mktemp)"
+  {
+    extract_fn "$XRAY_GEN" "as_string"
+    extract_fn "$XRAY_GEN" "trim"
+    extract_fn "$XRAY_GEN" "push_unique"
+    printf '%s\n' 'let result = []; let seen = {};'
+    printf '%s\n' 'push_unique(result, " b ", seen);'
+    printf '%s\n' 'push_unique(result, "a", seen);'
+    printf '%s\n' 'push_unique(result, "b", seen);'
+    printf '%s\n' 'push_unique(result, "", seen);'
+    printf '%s\n' 'if (join(",", result) != "b,a") exit(1);'
+  } > "$tmp"
+  ucode "$tmp" || fail "dictionary dedupe must keep the first domain and its order"
+  rm -f "$tmp"
+}
 pass "domain matchers cover LuCI text fields and Xray prefixes"
 
 # --- P0: sidecar always present on Xray plane ---
@@ -508,8 +533,10 @@ extract_fn "$XRAY_GEN" "dot_hostname_for" | grep -F 'one.one.one.one' >/dev/null
   fail "Cloudflare DoT hostname is one.one.one.one, not cloudflare-dns.com"
 extract_fn "$XRAY_GEN" "dot_hostname_for" | grep -F 'dns.opendns.com' >/dev/null ||
   fail "OpenDNS DoT hostname is dns.opendns.com, not doh.opendns.com"
-extract_fn "$XRAY_GEN" "primary_dns_config" | grep -F 'enableParallelQuery' >/dev/null ||
-  fail "Xray DNS must query the configured servers in parallel"
+extract_fn "$XRAY_GEN" "primary_dns_config" | grep -F 'enableParallelQuery: dns_query_parallel()' >/dev/null ||
+  fail "Xray DNS query mode must choose parallel or sequential"
+extract_fn "$XRAY_GEN" "dns_query_parallel" | grep -F 'settings_list("dns_server", "")) < 2' >/dev/null ||
+  fail "Xray sequential mode must not apply when only one DNS server is configured"
 if extract_fn "$XRAY_GEN" "primary_dns_config" | grep -F 'xray_dns_server_address("doh"' >/dev/null ; then
   fail "DoT must stay DoT; do not add a DoH twin for the same resolver"
 fi

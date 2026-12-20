@@ -196,6 +196,7 @@ two'
 
 config settings 'settings'
 	option slots_ping_host '1.1.1.1'
+	option routing_engine 'sing-box'
 
 config section_interface 'if1'
 	option section 'yt'
@@ -245,12 +246,27 @@ config masque 'm1'
 	option section 'esc'
 	option name 'cloud'
 	option license 'secret-license'
+
+config section 'yt2'
+	option label 'YT'
+	option action 'zapret2'
+	option proxy_core 'xray'
+	option mixed_proxy_enabled '1'
+	list community_lists 'youtube'
+
+config openconnect 'ocold'
+	option section 'yt2'
+	option name 'OC-EN-1'
+
+config priority_group 'pold'
+	option section 'yt2'
+	option name 'Priority OC'
 EOF
   EXPECT_LABEL="$(printf "it\\047s")"
   FORKOP_SLOTS_DIR="$WORK" EXPECT_LABEL="$EXPECT_LABEL" ucode -L "$ROOT_DIR/forkop/files/usr/lib" -e '
 let slots = require("config.slots");
 let preview = slots.preview_slot("r1");
-if (preview == null || length(preview.sections) != 3)
+if (preview == null || length(preview.sections) != 4)
     exit(1);
 let first = preview.sections[0];
 if (first.label != getenv("EXPECT_LABEL"))
@@ -263,9 +279,9 @@ if (first.lists[0] != "youtube" || first.lists[1] != "https://example.com/a.srs"
     exit(1);
 if (first.subnet_lists[0] != "/etc/forkop/b.srs" || first.subnet_count != 1)
     exit(1);
-if (first.core != "xray" || first.dns_type != "doh" || first.dns_server != "dns.example" || first.dns_answer != "route")
+if (first.core != "xray" || first.dns_type != "" || first.dns_server != "" || first.dns_answer != "")
     exit(1);
-if (first.dns_via != "Spare" || first.fallback != "Spare" || first.fallback_tag != "__balancer__")
+if (first.dns_via != "" || first.fallback != "Spare" || first.fallback_tag != "__balancer__")
     exit(1);
 if (first.servers[0] != "vless node.example:443" || first.subscriptions[0] != "sub.example")
     exit(1);
@@ -275,7 +291,7 @@ if (first.ip_count != 2 || first.ips[0] != "1.1.1.1" || first.ips[1] != "10.0.0.
     exit(1);
 if (first.port_count != 2 || first.ports[0] != "443" || first.ports[1] != "80-90")
     exit(1);
-if (first.interfaces[0] != "wan" || first.warp[0] != "home" || first.openconnect[0] != "work" || first.openvpn[0] != "office")
+if (first.interfaces[0] != "wan" || first.warp[0] != "home" || length(first.openconnect) != 0 || length(first.openvpn) != 0)
     exit(1);
 if (first.jsons[0] != "json-a" || first.xdrives[0] != "drive-a" || first.mux != true || first.finalmask != true || first.cascade != "Spare")
     exit(1);
@@ -293,6 +309,11 @@ if (index(dumped, "secret-json") >= 0 || index(dumped, "secret-key") >= 0 || ind
 if (preview.sections[1].domains[0] != "example.com" || preview.sections[1].enabled != false)
     exit(1);
 if (preview.sections[2].domain_count != 2 || preview.sections[2].domains[1] != "b.com" || preview.sections[2].core != "settings")
+    exit(1);
+let zapret = preview.sections[3];
+if (zapret.action != "zapret2" || zapret.lists[0] != "youtube" || zapret.core != "" || zapret.mixed != true)
+    exit(1);
+if (length(zapret.openconnect) != 0 || length(zapret.priority) != 0)
     exit(1);
 ' || fail "reserve preview must keep wrapped domains and custom lists"
   rm -rf "$WORK"

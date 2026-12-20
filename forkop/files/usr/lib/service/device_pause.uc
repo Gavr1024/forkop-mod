@@ -100,14 +100,34 @@ function nft_element(ip, present) {
     system("nft " + verb + " element inet " + NFT_TABLE + " " + set_name + " { " + ip + " } >/dev/null 2>&1");
 }
 
+function drop_connections(ip) {
+    if (getenv("FORKOP_DEVICE_PAUSE_NO_CONNTRACK") == "1")
+        return;
+    let family = index(ip, ":") >= 0 ? "ipv6" : "ipv4";
+    system("conntrack -D -f " + family + " -s " + shell_quote(ip) + " >/dev/null 2>&1");
+}
+
+function drop_temporary_route(ip) {
+    try {
+        let device_route = require("service.device_route");
+        if (device_route.active_for(ip) == null)
+            return;
+        device_route.clear_route(ip);
+    }
+    catch (e) {
+    }
+}
+
 function stored_items(now) {
     let kept = [];
     let changed = false;
     for (let item in read_items()) {
         if (!item_alive(item, now)) {
             let ip = normalize_ip(type(item) == "object" ? item.ip : "");
-            if (ip != "")
+            if (ip != "") {
                 nft_element(ip, false);
+                drop_connections(ip);
+            }
             changed = true;
             continue;
         }
@@ -160,6 +180,8 @@ function add_pause(ip, minutes, label) {
     if (!write_items(next))
         return { ok: false, error: "write" };
     nft_element(ip, true);
+    drop_connections(ip);
+    drop_temporary_route(ip);
     if (until > 0)
         arm_timer(ip, until, count * 60);
     return { ok: true, items: next };
@@ -176,6 +198,7 @@ function clear_pause(ip) {
     if (!write_items(next))
         return { ok: false, error: "write" };
     nft_element(ip, false);
+    drop_connections(ip);
     return { ok: true, items: next };
 }
 

@@ -16,7 +16,6 @@ let source_rulesets = require("routing.rulesets");
 let list_cache = require("routing.list_cache");
 let rule_config = require("config.rule");
 let connections = require("config.connections");
-let device_route = require("service.device_route");
 let core_ip = require("core.ip");
 let hostresolve = require("core.hostresolve");
 let engine = require("core.engine");
@@ -823,6 +822,12 @@ function base_config(settings, service_address, runtime_context) {
     };
     if (sing_box_is_extended())
         cache_file.store_masque_config = true;
+    let outbounds = [
+        { type: "direct", tag: runtime_constants.DIRECT_OUTBOUND_TAG },
+        { type: "direct", tag: runtime_constants.BYPASS_OUTBOUND_TAG }
+    ];
+    if (bool_option(settings, "capture_all", false) && bool_option(settings, "block_unmatched", false))
+        push(outbounds, { type: "block", tag: runtime_constants.BLOCK_OUTBOUND_TAG });
     return {
         log: {
             disabled: false,
@@ -834,10 +839,7 @@ function base_config(settings, service_address, runtime_context) {
         certificate: {},
         endpoints: [],
         inbounds,
-        outbounds: [
-            { type: "direct", tag: runtime_constants.DIRECT_OUTBOUND_TAG },
-            { type: "direct", tag: runtime_constants.BYPASS_OUTBOUND_TAG }
-        ],
+        outbounds,
         route: runtime_route.config(settings, runtime_context),
         services: [],
         experimental: {
@@ -6844,8 +6846,6 @@ function add_port_matchers(rule, section) {
 
 function add_fully_routed_ips_rules(config, section) {
     let source_ip_cidr = list_option(section, "fully_routed_ips");
-    for (let extra in device_route.ips_for(section[".name"]))
-        push(source_ip_cidr, extra);
     if (length(source_ip_cidr) == 0)
         return;
 
@@ -7263,39 +7263,6 @@ function add_singbox_section_pins(config, sections) {
     config.route.rules = head;
 }
 
-function prepend_temporary_device_rules(config) {
-    let items = [];
-    try {
-        items = device_route.list_routes().items;
-    }
-    catch (e) {
-        return;
-    }
-    if (type(items) != "array" || length(items) == 0)
-        return;
-    if (type(config.route) != "object" || type(config.route.rules) != "array")
-        return;
-    let head = [];
-    for (let item in items) {
-        let ip = as_string(item.ip);
-        let source = index(ip, ":") >= 0 ? ip + "/128" : ip + "/32";
-        let rule = {
-            inbound: tproxy_inbound_matcher(),
-            source_ip_cidr: [ source ]
-        };
-        if (item.action == "block")
-            rule.action = "reject";
-        else {
-            rule.action = "route";
-            rule.outbound = item.action == "bypass" ? runtime_constants.BYPASS_OUTBOUND_TAG : outbound_tag(item.section);
-        }
-        push(head, rule);
-    }
-    for (let rule in config.route.rules)
-        push(head, rule);
-    config.route.rules = head;
-}
-
 function add_service_route_rules(config, sections) {
     add_global_routing_exclusions(config);
 
@@ -7557,7 +7524,6 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
     strip_internal_fields(config);
     strip_redirect_inbound_network(config);
     add_singbox_section_pins(config, sections);
-    prepend_temporary_device_rules(config);
     replay_egress_stamps(config);
     if (!write_json_file(output_path, config)) {
         warn("failed to write ", output_path, "\n");

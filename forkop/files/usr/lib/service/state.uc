@@ -1723,6 +1723,8 @@ function sing_box_signature_body(settings, sections, servers, mwan3_active) {
     body = signature_add_value(body, "settings.dns_rewrite_ttl", option(settings, "dns_rewrite_ttl", "60"));
     body = signature_add_value(body, "settings.output_network_interface", option(settings, "output_network_interface", ""));
     body = signature_add_value(body, "settings.disable_quic", bool_option_value(settings, "disable_quic", false));
+    body = signature_add_value(body, "settings.capture_all", bool_option_value(settings, "capture_all", false));
+    body = signature_add_value(body, "settings.block_unmatched", bool_option_value(settings, "block_unmatched", false));
     body = signature_add_value(body, "settings.block_foreign_dns", bool_option_value(settings, "block_foreign_dns", false));
     for (let value in list_option(settings, "block_foreign_dns_except"))
         body = signature_add_value(body, "settings.block_foreign_dns_except", value);

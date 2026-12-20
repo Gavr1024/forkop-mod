@@ -1490,7 +1490,9 @@ function section_traffic_map(by_tag) {
             section = object_or_empty(section);
             if (as_string(section.enabled || "1") == "0")
                 continue;
-            if (as_string(section.action || "") != "byedpi")
+            if (as_string(section.action || "") != "byedpi" &&
+                as_string(section.action || "") != "zapret" &&
+                as_string(section.action || "") != "zapret2")
                 continue;
             let name = as_string(section[".name"] || "");
             if (name == "")

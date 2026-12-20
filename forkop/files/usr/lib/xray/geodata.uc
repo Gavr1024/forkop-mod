@@ -15,6 +15,7 @@ const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const SING_BOX_BIN = getenv("FORKOP_SING_BOX_BIN") || "/usr/bin/sing-box";
 const ITDOG_RAW_BASE = "https://raw.githubusercontent.com/itdoginfo/allow-domains/main";
 const MAX_INLINE_MATCHERS = 8000;
+const SRS_READER_CACHE = 2;
 const MAX_DECOMPILE_BYTES = 524288;
 const DECOMPILE_TIMEOUT_SECONDS = 8;
 const QUICK_FETCH_SECONDS = 20;
@@ -916,7 +917,7 @@ function v2fly_geosite_tag(name) {
 }
 
 function empty_matchers() {
-    return { domains: [], ips: [], ok: false };
+    return { domains: [], ips: [], ok: false, truncated: false, partial: false };
 }
 
 function push_unique(result, value, seen) {
@@ -1044,21 +1045,68 @@ function json_decode_text(text) {
     }
 }
 
-function ingest_rule_object(rule, domains, ips, seen_domains, seen_ips) {
+function json_values(rule, key) {
+    let values = object_or_empty(rule)[key];
+    if (type(values) == "array")
+        return values;
+    if (as_string(values) == "")
+        return [];
+    return [ values ];
+}
+
+function json_present(rule, key) {
+    return length(json_values(rule, key)) > 0;
+}
+
+function json_rule_extra(rule) {
+    for (let key in [ "network", "port", "port_range", "source_port", "source_port_range", "source_ip_cidr", "process_name", "process_path", "process_path_regex", "package_name", "package_name_regex", "wifi_ssid", "wifi_bssid", "query_type", "network_type", "inbound" ])
+        if (json_present(rule, key))
+            return true;
+    return rule.network_is_expensive == true || rule.network_is_constrained == true;
+}
+
+function json_rule_matchers(rule) {
+    for (let key in [ "domain", "domain_suffix", "domain_keyword", "domain_regex", "ip_cidr" ])
+        if (json_present(rule, key))
+            return true;
+    return false;
+}
+
+function ingest_rule_object(rule, domains, ips, seen_domains, seen_ips, flags) {
     rule = object_or_empty(rule);
+    if (type(flags) != "object")
+        flags = {};
     if (type(seen_domains) != "object")
         seen_domains = {};
     if (type(seen_ips) != "object")
         seen_ips = {};
-    for (let value in array_or_empty(rule.domain))
+    if (rule.invert == true) {
+        flags.partial = true;
+        return;
+    }
+    let mode = as_string(rule.mode);
+    if (as_string(rule.type) == "logical" && mode == "and") {
+        flags.partial = true;
+        return;
+    }
+    if (as_string(rule.type) == "logical" && mode == "or") {
+        for (let child in array_or_empty(rule.rules))
+            ingest_rule_object(child, domains, ips, seen_domains, seen_ips, flags);
+        return;
+    }
+    if (json_rule_extra(rule) && json_rule_matchers(rule)) {
+        flags.partial = true;
+        return;
+    }
+    for (let value in json_values(rule, "domain"))
         push_unique(domains, "full:" + value, seen_domains);
-    for (let value in array_or_empty(rule.domain_suffix))
+    for (let value in json_values(rule, "domain_suffix"))
         push_unique(domains, value, seen_domains);
-    for (let value in array_or_empty(rule.domain_keyword))
+    for (let value in json_values(rule, "domain_keyword"))
         push_unique(domains, "keyword:" + value, seen_domains);
-    for (let value in array_or_empty(rule.domain_regex))
+    for (let value in json_values(rule, "domain_regex"))
         push_unique(domains, "regexp:" + value, seen_domains);
-    for (let value in array_or_empty(rule.ip_cidr))
+    for (let value in json_values(rule, "ip_cidr"))
         push_unique(ips, value, seen_ips);
 }
 
@@ -1067,15 +1115,34 @@ function source_json_to_matchers(value) {
     let ips = [];
     let seen_domains = {};
     let seen_ips = {};
+    let flags = { partial: false };
     value = object_or_empty(value);
-    ingest_rule_object(value, domains, ips, seen_domains, seen_ips);
+    ingest_rule_object(value, domains, ips, seen_domains, seen_ips, flags);
     for (let rule in array_or_empty(value.rules))
-        ingest_rule_object(rule, domains, ips, seen_domains, seen_ips);
+        ingest_rule_object(rule, domains, ips, seen_domains, seen_ips, flags);
     if (length(domains) + length(ips) == 0)
-        return empty_matchers();
-    if (length(domains) + length(ips) > MAX_INLINE_MATCHERS)
-        return empty_matchers();
-    return { domains, ips, ok: true };
+        return { domains, ips, ok: false, truncated: false, partial: flags.partial == true };
+    let truncated = false;
+    if (length(domains) + length(ips) > MAX_INLINE_MATCHERS) {
+        truncated = true;
+        log_message("truncating oversized list for Xray (" +
+            as_string(length(domains) + length(ips)) + " entries)", "info");
+        let kept_domains = [];
+        let kept_ips = [];
+        for (let item in domains) {
+            if (length(kept_domains) + length(kept_ips) >= MAX_INLINE_MATCHERS)
+                break;
+            push(kept_domains, item);
+        }
+        for (let item in ips) {
+            if (length(kept_domains) + length(kept_ips) >= MAX_INLINE_MATCHERS)
+                break;
+            push(kept_ips, item);
+        }
+        domains = kept_domains;
+        ips = kept_ips;
+    }
+    return { domains, ips, ok: true, truncated, partial: flags.partial == true };
 }
 
 function decompile_cache_dir() {
@@ -1104,30 +1171,118 @@ function timeout_bin() {
     return "";
 }
 
+function remember_srs(path, kind) {
+    try {
+        require("xray.srs").remember(path, kind);
+    }
+    catch (e) { }
+}
+
+function srs_failure_kind(error) {
+    if (index(as_string(error), "unsupported srs version") >= 0)
+        return "version";
+    return "broken";
+}
+
+function srs_notice_kind(partial, truncated) {
+    if (partial && truncated)
+        return "truncated-partial";
+    if (partial)
+        return "partial";
+    if (truncated)
+        return "truncated";
+    return "ok";
+}
+
+function cached_matchers(path, srs_path) {
+    if (file_size(path) <= 0 || file_mtime(path) < file_mtime(srs_path))
+        return null;
+    let reused = json_decode_text(fs.readfile(path));
+    if (type(reused) != "object" || reused.ok != true || int(reused.reader || 0) != SRS_READER_CACHE)
+        return null;
+    return {
+        domains: array_or_empty(reused.domains),
+        ips: array_or_empty(reused.ips),
+        ok: true,
+        truncated: reused.truncated == true,
+        partial: reused.partial == true
+    };
+}
+
+function store_matchers(path, matchers) {
+    if (type(matchers) != "object" || matchers.ok != true)
+        return false;
+    if (!ensure_dir(decompile_cache_dir()))
+        return false;
+    let stored = {
+        domains: array_or_empty(matchers.domains),
+        ips: array_or_empty(matchers.ips),
+        ok: true,
+        truncated: matchers.truncated == true,
+        partial: matchers.partial == true,
+        reader: SRS_READER_CACHE
+    };
+    return fs.writefile(path, sprintf("%J\n", stored)) != null;
+}
+
 function decompile_srs(srs_path) {
     srs_path = as_string(srs_path);
     let size = file_size(srs_path);
     if (size == 0)
         return empty_matchers();
+
+    // A previous decompile stays usable on its own. A new file is read by the
+    // built-in parser, including files sing-box is no longer asked to open.
+    // sing-box is only a fallback when that parser rejects a file that is
+    // still small enough to decompile without hanging startup.
+    let cached = decompile_cache_path(srs_path);
+    let reused = cached_matchers(cached, srs_path);
+    if (reused != null)
+        return reused;
+
+    let native_error = "";
+    let native = null;
+    try {
+        native = require("xray.srs").read_path(srs_path);
+    }
+    catch (e) {
+        native = { ok: false, error: "srs reader failed" };
+    }
+    if (type(native) == "object" && native.ok == true) {
+        let matchers = source_json_to_matchers({
+            domain: native.domains,
+            domain_suffix: native.suffixes,
+            domain_keyword: native.keywords,
+            domain_regex: native.regexes,
+            ip_cidr: native.ips
+        });
+        if (native.truncated == true)
+            matchers.truncated = true;
+        store_matchers(cached, matchers);
+        remember_srs(srs_path, srs_notice_kind(native.skipped == true || matchers.partial == true, matchers.truncated == true));
+        return matchers;
+    }
+    if (type(native) == "object")
+        native_error = as_string(native.error);
+
     if (size > MAX_DECOMPILE_BYTES) {
-        log_message("skip Xray decompile of oversized ruleset (" + size + " bytes): " + srs_path, "info");
+        log_message("skip sing-box decompile of oversized ruleset (" + size + " bytes): " + srs_path, "info");
+        if (native_error != "") {
+            log_message("Xray cannot read .srs (" + native_error + "): " + srs_path, "error");
+            remember_srs(srs_path, srs_failure_kind(native_error));
+        }
         return empty_matchers();
     }
-    if (!file_exists(SING_BOX_BIN))
+
+    if (!file_exists(SING_BOX_BIN)) {
+        if (native_error != "") {
+            log_message("Xray cannot read .srs (" + native_error + "): " + srs_path, "error");
+            remember_srs(srs_path, srs_failure_kind(native_error));
+        }
         return empty_matchers();
+    }
     if (!ensure_dir(decompile_cache_dir()))
         return empty_matchers();
-
-    let cached = decompile_cache_path(srs_path);
-    if (file_size(cached) > 0 && file_mtime(cached) >= file_mtime(srs_path)) {
-        let reused = json_decode_text(fs.readfile(cached));
-        if (type(reused) == "object" && reused.ok)
-            return {
-                domains: array_or_empty(reused.domains),
-                ips: array_or_empty(reused.ips),
-                ok: true
-            };
-    }
 
     let tb = timeout_bin();
     if (tb == "" && size > 131072) {
@@ -1147,11 +1302,15 @@ function decompile_srs(srs_path) {
     let status = system(command);
     let parsed = json_decode_text(fs.readfile(tmp));
     try { fs.unlink(tmp); } catch (e) { }
-    if (status != 0)
+    if (status != 0) {
+        if (native_error != "")
+            log_message("Xray cannot read .srs (" + native_error + "): " + srs_path, "error");
+        remember_srs(srs_path, native_error != "" ? srs_failure_kind(native_error) : "broken");
         return empty_matchers();
+    }
     let matchers = source_json_to_matchers(parsed);
-    if (matchers.ok)
-        fs.writefile(cached, sprintf("%J\n", matchers));
+    store_matchers(cached, matchers);
+    remember_srs(srs_path, srs_notice_kind(matchers.partial == true, matchers.truncated == true));
     return matchers;
 }
 
@@ -1352,6 +1511,25 @@ function community_subnet_ips(name) {
             push_unique(ips, ip, seen);
     }
     return ips;
+}
+
+function community_srs_path(name) {
+    name = trim(as_string(name));
+    if (name == "" || singbox_rulesets.is_community(name) != true)
+        return "";
+    if (native_xray_list_name(name))
+        return "";
+    if (resolve_community_ext_tag(name) != "")
+        return "";
+    if (file_size(community_lst_readable(name)) > 0)
+        return "";
+    let v2 = v2fly_geosite_tag(name);
+    if (v2 != "" && geosite_has_tag(v2))
+        return "";
+    let path = cached_srs_path(singbox_rulesets.community_url(name));
+    if (file_size(path) <= 0)
+        return "";
+    return path;
 }
 
 function community_matchers(name) {
@@ -1820,6 +1998,7 @@ return {
     community_xray_source,
     lst_nftset_hosts,
     community_matchers,
+    community_srs_path,
     ruleset_matchers,
     list_file_matchers,
     plain_list_parsed,

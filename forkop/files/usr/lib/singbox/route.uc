@@ -43,7 +43,9 @@ function config(settings, runtime) {
             { action: "sniff", inbound: sniff_inbounds },
         ],
         rule_set: [],
-        final: runtime_constants.DIRECT_OUTBOUND_TAG,
+        final: bool_option(settings, "capture_all", false) && bool_option(settings, "block_unmatched", false)
+            ? runtime_constants.BLOCK_OUTBOUND_TAG
+            : runtime_constants.DIRECT_OUTBOUND_TAG,
         auto_detect_interface: output_network_interface == "" && !mwan3_active,
         default_domain_resolver: type(runtime) == "object" && as_string(runtime.default_domain_resolver) != ""
             ? as_string(runtime.default_domain_resolver)

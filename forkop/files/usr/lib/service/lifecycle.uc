@@ -1075,6 +1075,8 @@ function start_impl() {
     }
     if (!module_success(SINGBOX_IDLE_UC, [ "start-runtime" ]))
         log_message("Silent sing-box connections will not be closed automatically", "warn");
+    if (!module_success(DIAGNOSTICS_UC, [ "section-traffic-start" ]))
+        log_message("Section traffic will be counted only while the status page is open", "warn");
 
     module_background(DIAGNOSTICS_UC, [ "get-system-info" ]);
     schedule_interface_restarts();
@@ -1087,6 +1089,7 @@ function stop_main() {
 
     log_message("Stopping Forkop", "info");
     module_success(DNS_FAILOVER_UC, [ "stop-runtime" ]);
+    module_success(DIAGNOSTICS_UC, [ "section-traffic-stop" ]);
     module_success(SINGBOX_IDLE_UC, [ "stop-runtime" ]);
     module_success(PRIORITY_UC, [ "stop-runtime" ]);
     module_success(SUBSCRIPTION_CACHE_UC, [ "stop-deferred-bootstrap-worker" ]);
@@ -1544,6 +1547,7 @@ function reload(reason) {
 
     if (plan.needs_sing_box_reload == 1) {
         module_success(DNS_FAILOVER_UC, [ "stop-runtime" ]);
+        module_success(DIAGNOSTICS_UC, [ "section-traffic-stop" ]);
         module_success(SINGBOX_IDLE_UC, [ "stop-runtime" ]);
         module_success(PRIORITY_UC, [ "stop-runtime" ]);
         let need_sidecar = need_singbox_process();
@@ -1619,6 +1623,8 @@ function reload(reason) {
         }
         if (!module_success(SINGBOX_IDLE_UC, [ "start-runtime" ]))
             log_message("Silent sing-box connections will not be closed automatically", "warn");
+        if (!module_success(DIAGNOSTICS_UC, [ "section-traffic-start" ]))
+            log_message("Section traffic will be counted only while the status page is open", "warn");
     }
     else if (plan.needs_nft_rebuild == 1 && nft_populate_enabled == 1) {
         status = nft_populate_runtime_sets();

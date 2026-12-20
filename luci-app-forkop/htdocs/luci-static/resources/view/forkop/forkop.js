@@ -50,12 +50,46 @@ function listWarningText(entry) {
   const empty = Array.isArray(entry.empty)
     ? entry.empty.filter((name) => name)
     : [];
+  const unreadVersion = Array.isArray(entry.unread_version)
+    ? entry.unread_version.filter((name) => name)
+    : [];
+  const unread = Array.isArray(entry.unread)
+    ? entry.unread.filter((name) => name)
+    : [];
+  const truncated = Array.isArray(entry.truncated)
+    ? entry.truncated.filter((name) => name)
+    : [];
+  const partial = Array.isArray(entry.partial)
+    ? entry.partial.filter((name) => name)
+    : [];
   const parts = [];
   if (missing.length) {
     parts.push(_("List has not downloaded: %s").format(missing.join(", ")));
   }
   if (empty.length) {
     parts.push(_("List file is empty: %s").format(empty.join(", ")));
+  }
+  if (unreadVersion.length) {
+    parts.push(
+      _("Cannot read the list: %s. The .srs format is newer than this router supports.").format(
+        unreadVersion.join(", "),
+      ),
+    );
+  }
+  if (unread.length) {
+    parts.push(_("Cannot read the list: %s").format(unread.join(", ")));
+  }
+  if (truncated.length) {
+    parts.push(
+      _("List was cut: %s. Only the first 8000 entries are used").format(truncated.join(", ")),
+    );
+  }
+  if (partial.length) {
+    parts.push(
+      _("List was not applied in full: %s. Combined and exception rules were skipped").format(
+        partial.join(", "),
+      ),
+    );
   }
   return parts.join(". ");
 }

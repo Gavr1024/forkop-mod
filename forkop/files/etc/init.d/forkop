@@ -8,14 +8,28 @@ EXTRA_HELP="        retry_start_on_wan_up Retry failed cold start after WAN come
 
 script=$(readlink "$initscript")
 NAME="$(basename ${script:-$initscript})"
-FORKOP_LIB="/usr/lib/forkop"
-FORKOP_INITD_UC="$FORKOP_LIB/service/initd.uc"
+FORKOP_SOURCE_LIB="/usr/lib/forkop"
+
+resolve_forkop_lib() {
+    if [ "${FORKOP_BYTECODE_CACHE:-1}" = "0" ]; then
+        printf '%s\n' "$FORKOP_SOURCE_LIB"
+        return
+    fi
+    if [ -n "${FORKOP_LIB:-}" ] && [ "$FORKOP_LIB" != "$FORKOP_SOURCE_LIB" ] && [ -r "$FORKOP_LIB/service/initd.uc" ]; then
+        printf '%s\n' "$FORKOP_LIB"
+        return
+    fi
+    ucode -e 'try { print(loadfile("/usr/lib/forkop/core/bytecode.uc")().refresh(), "\n"); } catch (e) { print("/usr/lib/forkop\n"); }'
+}
 
 initd_ucode() {
-    [ -r "$FORKOP_INITD_UC" ] || return 1
-    FORKOP_LIB="$FORKOP_LIB" \
+    local lib
+    lib="$(resolve_forkop_lib)"
+    [ -n "$lib" ] || lib="$FORKOP_SOURCE_LIB"
+    [ -r "$lib/service/initd.uc" ] || return 1
+    FORKOP_LIB="$lib" \
         FORKOP_SERVICE_NAME="$NAME" \
-        ucode -L "$FORKOP_LIB" "$FORKOP_INITD_UC" "$@"
+        ucode -L "$lib" "$lib/service/initd.uc" "$@"
 }
 
 ensure_forkop_backup() {
@@ -87,7 +101,10 @@ handle_monitored_update() {
 }
 
 patch_flow_offload() {
-    FORKOP_LIB="$FORKOP_LIB" ucode -L "$FORKOP_LIB" "$FORKOP_LIB/nft/flow_offload.uc" "$1"
+    local lib
+    lib="$(resolve_forkop_lib)"
+    [ -n "$lib" ] || lib="$FORKOP_SOURCE_LIB"
+    FORKOP_LIB="$lib" ucode -L "$lib" "$lib/nft/flow_offload.uc" "$1"
 }
 
 service_triggers() {

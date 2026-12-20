@@ -590,6 +590,10 @@ prefer_ipv6
 wan
 [settings.disable_quic]
 1
+[settings.capture_all]
+0
+[settings.block_unmatched]
+0
 [settings.block_foreign_dns]
 0
 [settings.update_interval]

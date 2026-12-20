@@ -1703,7 +1703,7 @@ function connection_section_names() {
         let action = as_string(section.action || "");
         if (name == "" || as_string(section.enabled || "1") == "0")
             continue;
-        if (action != "connection" && action != "proxy" && action != "outbound" && action != "vpn" && action != "byedpi")
+        if (action != "connection" && action != "proxy" && action != "outbound" && action != "vpn" && action != "byedpi" && action != "zapret" && action != "zapret2")
             continue;
         push(names, name);
     }
@@ -1734,29 +1734,30 @@ function connection_chains(conn) {
     return chains;
 }
 
+function section_tag_matches(name, chain) {
+    let prefix = name + "-";
+    if (chain == prefix + "out" || chain == "fullroute-in-" + name || chain == "sb-full-" + name)
+        return true;
+    return index(chain, prefix) == 0;
+}
+
 function matching_sections(chains, names) {
     let found = [];
     let seen = {};
-    for (let name in names) {
-        name = as_string(name);
-        if (name == "" || seen[name])
-            continue;
-        let prefix = name + "-";
-        let tag = prefix + "out";
-        let fullroute = "fullroute-in-" + name;
-        let sidecar = "sb-full-" + name;
-        let matched = false;
-        for (let chain in chains) {
-            chain = as_string(chain);
-            if (chain == tag || chain == fullroute || chain == sidecar || index(chain, prefix) == 0) {
-                matched = true;
-                break;
-            }
+    for (let chain in chains) {
+        chain = as_string(chain);
+        let best = "";
+        for (let name in names) {
+            name = as_string(name);
+            if (name == "" || !section_tag_matches(name, chain))
+                continue;
+            if (length(name) > length(best))
+                best = name;
         }
-        if (!matched)
+        if (best == "" || seen[best])
             continue;
-        seen[name] = true;
-        push(found, name);
+        seen[best] = true;
+        push(found, best);
     }
     return found;
 }
@@ -1905,6 +1906,47 @@ function singbox_section_traffic_json() {
     traffic_lock_release();
     write_json({ success: true, sections: state.sections });
     return 0;
+}
+
+const SECTION_TRAFFIC_PID_FILE = getenv("FORKOP_SECTION_TRAFFIC_PID_FILE") || RUNTIME_STATE_DIR + "/section-traffic.pid";
+const SECTION_TRAFFIC_POLL_SECONDS = 3;
+
+function traffic_pid_alive(pid) {
+    pid = trim(as_string(pid));
+    if (match(pid, /^[0-9]+$/) == null)
+        return false;
+    return fs.stat("/proc/" + pid) != null;
+}
+
+function section_traffic_stop() {
+    let pid = trim(as_string(fs.readfile(SECTION_TRAFFIC_PID_FILE) || ""));
+    if (traffic_pid_alive(pid))
+        command_success_from_args([ "kill", pid ]);
+    remove_file(SECTION_TRAFFIC_PID_FILE);
+    return 0;
+}
+
+function section_traffic_worker() {
+    while (true) {
+        if (singbox_pid() != "") {
+            try {
+                singbox_section_traffic_json();
+            }
+            catch (e) {
+            }
+        }
+        command_success_from_args([ "sleep", as_string(SECTION_TRAFFIC_POLL_SECONDS) ]);
+    }
+}
+
+function section_traffic_start() {
+    section_traffic_stop();
+    if (!ensure_dir(RUNTIME_STATE_DIR))
+        return 1;
+    let command = command_from_args([
+        "ucode", "-L", LIB_DIR, LIB_DIR + "/diagnostics/runtime.uc", "section-traffic-worker"
+    ]) + " >/dev/null 2>&1 1000>&- & echo $! >" + shell_quote(SECTION_TRAFFIC_PID_FILE);
+    return command_status(command);
 }
 
 function clash_urlencode(value) {
@@ -2619,6 +2661,12 @@ else if (mode == "clash-api")
     exit(clash_api(ARGV[1], ARGV[2], ARGV[3], ARGV[4]));
 else if (mode == "section-traffic")
     exit(singbox_section_traffic_json());
+else if (mode == "section-traffic-start")
+    exit(section_traffic_start());
+else if (mode == "section-traffic-stop")
+    exit(section_traffic_stop());
+else if (mode == "section-traffic-worker")
+    exit(section_traffic_worker());
 else if (mode == "show-config")
     exit(show_config(ARGV[1] || "masked"));
 else if (mode == "show-version")

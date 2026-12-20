@@ -2,6 +2,7 @@
 
 let common = require("core.common");
 let core_ip = require("core.ip");
+let fs = require("fs");
 let runtime_constants = require("singbox.constants");
 let runtime_url = require("core.url");
 
@@ -330,7 +331,54 @@ function excluded_https_config(settings, override_state) {
     return result;
 }
 
+function sing_box_is_extended() {
+    if (getenv("FORKOP_SINGBOX_EXTENDED") == "1")
+        return true;
+    if (getenv("FORKOP_SINGBOX_EXTENDED") == "0")
+        return false;
+    let variant_path = getenv("SB_VARIANT_STATE_FILE") || "/etc/forkop/sing-box-variant";
+    let version_path = getenv("SB_VERSION_STATE_FILE") || "/etc/forkop/sing-box-version";
+    let variant = "";
+    let text = "";
+    try {
+        variant = lc(trim(as_string(fs.readfile(variant_path))));
+    }
+    catch (e) {
+        variant = "";
+    }
+    if (index(variant, "extended") >= 0)
+        return true;
+    try {
+        text = lc(trim(as_string(fs.readfile(version_path))));
+    }
+    catch (e) {
+        text = "";
+    }
+    return index(text, "extended") >= 0;
+}
+
+function dns_query_mode(settings) {
+    return lc(trim(option(settings, "dns_query_mode", "parallel"))) == "sequential"
+        ? "sequential"
+        : "parallel";
+}
+
+function fallback_group(tag_name, members, settings) {
+    return {
+        type: "fallback",
+        tag: tag_name,
+        servers: members,
+        strategy: dns_query_mode(settings)
+    };
+}
+
+function member_tag(kind, index_value) {
+    return "dns-" + as_string(kind) + "-" + as_string(int(index_value) + 1);
+}
+
 function failover_enabled(settings) {
+    if (sing_box_is_extended())
+        return false;
     let state = state_template(settings);
     return length(state.main_servers) > 1 || length(state.bootstrap_servers) > 1;
 }
@@ -392,26 +440,58 @@ function add_health_candidate(result, kind, index_value, server) {
 
 function config(settings, override_state) {
     let state = runtime_state(settings, override_state);
-    let main = server_config(settings, state);
-    if (main.unsupported)
-        return { unsupported: main.unsupported };
+    let extended = sing_box_is_extended();
+    let main_group = extended && length(state.main_servers) > 1;
+    let bootstrap_group = extended && length(state.bootstrap_servers) > 1;
+    let servers = [];
+
+    if (bootstrap_group) {
+        let tags = [];
+        for (let i = 0; i < length(state.bootstrap_servers); i++) {
+            let tag_name = member_tag("bootstrap", i);
+            push(servers, bootstrap_server(tag_name, state.bootstrap_servers[i]));
+            push(tags, tag_name);
+        }
+        push(servers, fallback_group(runtime_constants.BOOTSTRAP_DNS_SERVER_TAG, tags, settings));
+    }
+    else
+        push(servers, bootstrap_config(settings, state));
+
+    if (main_group) {
+        let tags = [];
+        for (let i = 0; i < length(state.main_servers); i++) {
+            let tag_name = member_tag("main", i);
+            let item = server_from_options(tag_name, state.dns_type, state.main_servers[i], state.dns_detour);
+            if (item.unsupported)
+                return { unsupported: item.unsupported };
+            push(servers, item);
+            push(tags, tag_name);
+        }
+        push(servers, fallback_group(runtime_constants.DNS_SERVER_TAG, tags, settings));
+    }
+    else {
+        let main = server_config(settings, state);
+        if (main.unsupported)
+            return { unsupported: main.unsupported };
+        push(servers, main);
+    }
 
     let result = {
         state,
-        servers: [ bootstrap_config(settings, state), main ],
+        servers,
         inbounds: [],
         rules: [],
         sniff_inbounds: []
     };
 
-    if (length(state.main_servers) > 1 || length(state.bootstrap_servers) > 1)
+    if (!extended && (length(state.main_servers) > 1 || length(state.bootstrap_servers) > 1))
         add_active_health_inbound(result);
 
-    if (length(state.main_servers) > 1)
+    if (!main_group && length(state.main_servers) > 1)
         for (let i = 0; i < length(state.main_servers); i++)
             add_health_candidate(result, "main", i, state.main_servers[i]);
 
-    if (length(state.bootstrap_servers) > 1)
+    if (!bootstrap_group && length(state.bootstrap_servers) > 1)
         for (let i = 0; i < length(state.bootstrap_servers); i++)
             add_health_candidate(result, "bootstrap", i, state.bootstrap_servers[i]);
 

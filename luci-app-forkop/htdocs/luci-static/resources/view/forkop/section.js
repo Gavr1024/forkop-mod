@@ -925,6 +925,33 @@ function dependsOnRuleConditions(option) {
   return option;
 }
 
+function hideDnsDeviceMatchOnXray(option) {
+  const previousDepends = option.checkDepends;
+  const previousRemove = option.remove;
+  option.checkDepends = function (section_id) {
+    if (
+      settings.isXrayRoutingEngine(settings.currentRoutingEngine()) &&
+      sectionAction(section_id) === "dns"
+    ) {
+      return false;
+    }
+    return typeof previousDepends === "function"
+      ? previousDepends.call(this, section_id)
+      : true;
+  };
+  option.remove = function (section_id) {
+    if (
+      settings.isXrayRoutingEngine(settings.currentRoutingEngine()) &&
+      sectionAction(section_id) === "dns"
+    ) {
+      return;
+    }
+    if (typeof previousRemove === "function") {
+      return previousRemove.call(this, section_id);
+    }
+  };
+}
+
 const ZAPRET_LEGACY_DEFAULT_NFQWS_OPT =
   "--filter-tcp=80 <HOSTLIST> --dpi-desync=fake,fakedsplit --dpi-desync-autottl=2 --dpi-desync-fooling=badsum --new --filter-tcp=443 --hostlist=/opt/zapret/ipset/zapret-hosts-google.txt --dpi-desync=fake,multidisorder --dpi-desync-split-pos=1,midsld --dpi-desync-repeats=11 --dpi-desync-fooling=badsum --dpi-desync-fake-tls-mod=rnd,dupsid,sni=www.google.com --new --filter-udp=443 --hostlist=/opt/zapret/ipset/zapret-hosts-google.txt --dpi-desync=fake --dpi-desync-repeats=11 --dpi-desync-fake-quic=/opt/zapret/files/fake/quic_initial_www_google_com.bin --new --filter-udp=443 <HOSTLIST_NOAUTO> --dpi-desync=fake --dpi-desync-repeats=11 --new --filter-tcp=443 <HOSTLIST> --dpi-desync=multidisorder --dpi-desync-split-pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1";
 
@@ -11182,6 +11209,158 @@ function zapret2PresetIndex(value) {
   return "custom";
 }
 
+function zapret2StrategyProfiles(value) {
+  const text = String(value || "").trim();
+  if (!text) {
+    return [];
+  }
+  return text.split(/\s+--new\s+/).map((chunk) => {
+    const l7 = (chunk.match(/--filter-l7=([a-z0-9_]+)/) || [])[1] || "";
+    const tcp = (chunk.match(/--filter-tcp=(\d+)/) || [])[1] || "";
+    const udp = (chunk.match(/--filter-udp=(\d+)/) || [])[1] || "";
+    let proto = l7 === "tls" || l7 === "http" || l7 === "quic" ? l7 : "";
+    if (!proto) {
+      if (tcp === "80") {
+        proto = "http";
+      } else if (tcp === "443") {
+        proto = "tls";
+      } else if (udp === "443") {
+        proto = "quic";
+      }
+    }
+    const kinds = [];
+    const pattern = /--lua-desync=([a-z0-9_]+)/g;
+    let found = pattern.exec(chunk);
+    while (found) {
+      kinds.push(found[1]);
+      found = pattern.exec(chunk);
+    }
+    const has = (name) => kinds.indexOf(name) >= 0;
+    return {
+      proto,
+      fake: has("fake"),
+      cut:
+        has("multisplit") ||
+        has("multidisorder") ||
+        has("fakedsplit") ||
+        has("hostfakesplit"),
+      udplen: has("udplen"),
+      wsize: has("wssize"),
+      syndata: has("syndata"),
+      httpcase: has("http_hostcase") || has("http_domcase"),
+      outside: has("oob"),
+    };
+  });
+}
+
+function zapret2JoinList(parts) {
+  if (parts.length <= 1) {
+    return parts[0] || "";
+  }
+  const last = parts[parts.length - 1];
+  const head = parts.slice(0, -1).join(", ");
+  return _("%s and %s").replace("%s", head).replace("%s", last);
+}
+
+function zapret2ExtraSentence(parts, hasMain) {
+  if (!parts.length) {
+    return "";
+  }
+  const body = zapret2JoinList(parts);
+  if (hasMain) {
+    return _("Also %s.").replace("%s", body);
+  }
+  return body.charAt(0).toUpperCase() + body.slice(1) + ".";
+}
+
+function describeZapret2Strategy(value) {
+  const flags = { tls: null, http: null, quic: null };
+  let sawWindow = false;
+  let sawFirstPacket = false;
+  let sawHttpCase = false;
+  let sawOutside = false;
+  zapret2StrategyProfiles(value).forEach((profile) => {
+    sawWindow = sawWindow || profile.wsize;
+    sawFirstPacket = sawFirstPacket || profile.syndata;
+    sawHttpCase = sawHttpCase || profile.httpcase;
+    sawOutside = sawOutside || profile.outside;
+    if (!profile.proto || !flags.hasOwnProperty(profile.proto)) {
+      return;
+    }
+    const current = flags[profile.proto] || {
+      fake: false,
+      cut: false,
+      udplen: false,
+    };
+    current.fake = current.fake || profile.fake;
+    current.cut = current.cut || profile.cut;
+    current.udplen = current.udplen || profile.udplen;
+    flags[profile.proto] = current;
+  });
+  const tls = flags.tls;
+  const http = flags.http;
+  const quic = flags.quic;
+  const tlsCut = tls && tls.fake && tls.cut;
+  const httpCut = http && http.fake && http.cut;
+  let main = "";
+  if (tlsCut && httpCut && quic && quic.fake) {
+    main = _(
+      "Fakes and cuts both a plain HTTP request and TLS. Also sends a fake for QUIC.",
+    );
+  } else if (tlsCut && httpCut && !quic) {
+    main = _("Fakes and cuts both a plain HTTP request and TLS.");
+  } else if (tlsCut && quic && quic.fake && !http) {
+    main = _("Fakes TLS and cuts it. Also sends a fake for QUIC.");
+  } else {
+    const parts = [];
+    if (tlsCut) {
+      parts.push(_("Fakes the first TLS message and cuts it into pieces."));
+    } else if (tls && tls.cut) {
+      parts.push(_("Cuts the first TLS message into pieces."));
+    } else if (tls && tls.fake) {
+      parts.push(_("Fakes the first TLS message."));
+    }
+    if (httpCut) {
+      parts.push(_("Fakes and cuts a plain HTTP request."));
+    } else if (http && http.cut) {
+      parts.push(_("Cuts a plain HTTP request."));
+    } else if (http && http.fake) {
+      parts.push(_("Fakes a plain HTTP request."));
+    }
+    if (quic && quic.fake) {
+      parts.push(
+        parts.length
+          ? _("Also sends a fake for QUIC.")
+          : _("Sends a fake for QUIC."),
+      );
+    } else if (quic && quic.udplen) {
+      parts.push(_("Changes the QUIC packet length."));
+    }
+    main = parts.join(" ");
+  }
+  if (main && quic && quic.fake && quic.udplen) {
+    main = main + " " + _("Also changes the QUIC packet length.");
+  }
+  const extras = [];
+  if (sawWindow) {
+    extras.push(_("changes the TCP window"));
+  }
+  if (sawFirstPacket) {
+    extras.push(_("puts data in the first packet"));
+  }
+  if (sawHttpCase) {
+    extras.push(_("changes the HTTP letter case"));
+  }
+  if (sawOutside) {
+    extras.push(_("adds a letter outside the packet"));
+  }
+  const extra = zapret2ExtraSentence(extras, !!main);
+  if (main && extra) {
+    return main + " " + extra;
+  }
+  return main || extra || _("Could not tell what this strategy does.");
+}
+
 function syncZapret2StrategySelect(select, textarea) {
   select.value = zapret2PresetIndex(textarea.value);
 }
@@ -11206,7 +11385,8 @@ function mountZapret2StrategyField(node) {
     const style = E("style", { id: "fkp-z2-tools-style" });
     style.textContent =
       ".fkp-z2-tools{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px;align-items:center}" +
-      ".fkp-z2-tools select{flex:1 1 220px;font-weight:normal;max-width:100%}";
+      ".fkp-z2-tools select{flex:1 1 220px;font-weight:normal;max-width:100%}" +
+      ".fkp-z2-hint{margin:6px 0 0}";
     document.head.appendChild(style);
   }
 
@@ -11229,8 +11409,11 @@ function mountZapret2StrategyField(node) {
   });
   textarea.addEventListener("input", () => {
     syncZapret2StrategySelect(select, textarea);
+    hint.textContent = describeZapret2Strategy(textarea.value);
   });
   syncZapret2StrategySelect(select, textarea);
+  const hint = E("div", { class: "cbi-value-description fkp-z2-hint" });
+  hint.textContent = describeZapret2Strategy(textarea.value);
 
   const button = E(
     "button",
@@ -11250,6 +11433,7 @@ function mountZapret2StrategyField(node) {
   return E("div", {}, [
     E("div", { class: "fkp-z2-tools" }, [select, button]),
     node,
+    hint,
   ]);
 }
 
@@ -14019,6 +14203,7 @@ function createSectionContent(section) {
     ),
   });
   dependsOnRuleConditions(sourceIpOption);
+  hideDnsDeviceMatchOnXray(sourceIpOption);
 
   const fullyRoutedOption = addLocalDeviceSubnetDynamicField(section, {
     key: "fully_routed_ips",
@@ -14029,6 +14214,7 @@ function createSectionContent(section) {
   });
   dependsOnRoutingAction(fullyRoutedOption);
   fullyRoutedOption.depends("action", "dns");
+  hideDnsDeviceMatchOnXray(fullyRoutedOption);
   makeDeviceOptionsExclusive(sourceIpOption, fullyRoutedOption);
 
   const excludedSourceOption = addLocalDeviceSubnetDynamicField(section, {

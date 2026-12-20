@@ -642,7 +642,7 @@ function door_items(items) {
     return out;
 }
 
-function sync_xray_rules(items) {
+function sync_xray_rules(items, restart) {
     let text = null;
     try {
         text = fs.readfile(XRAY_CONFIG);
@@ -680,7 +680,8 @@ function sync_xray_rules(items) {
         return false;
     if (system("mv " + shell_quote(tmp) + " " + shell_quote(XRAY_CONFIG) + " >/dev/null 2>&1") != 0)
         return false;
-    reload_xray_later();
+    if (restart != false)
+        reload_xray_later();
     return true;
 }
 
@@ -853,8 +854,14 @@ function install_from_file() {
     apply_nft(stored_items(now_time()), true);
 }
 
+function apply_live_rules(restart) {
+    if (!engine.is_xray_primary())
+        return true;
+    return sync_xray_rules(stored_items(now_time()), restart);
+}
+
 function module_exports() {
-    return { list_routes, add_route, clear_route, active_for, ips_for, install_from_file, normalize_ip };
+    return { list_routes, add_route, clear_route, active_for, ips_for, install_from_file, apply_live_rules, normalize_ip };
 }
 
 if ((sourcepath(1) != null && sourcepath(1) != "") || ARGV[0] == null)

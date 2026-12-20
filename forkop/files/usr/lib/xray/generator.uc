@@ -1615,10 +1615,17 @@ function csv_values(section, key, kind) {
     return result;
 }
 
-function push_unique(result, value) {
+function push_unique(result, value, seen) {
     value = trim(as_string(value));
     if (value == "")
         return;
+    if (type(seen) == "object") {
+        if (seen[value])
+            return;
+        seen[value] = true;
+        push(result, value);
+        return;
+    }
     for (let existing in result) {
         if (as_string(existing) == value)
             return;
@@ -1641,6 +1648,8 @@ function section_converted_lists(section) {
 
     let domains = [];
     let ips = [];
+    let seen_domains = {};
+    let seen_ips = {};
     let unmapped = false;
     let ruleset_refs = [];
     for (let community in connections.community_lists(section)) {
@@ -1655,9 +1664,9 @@ function section_converted_lists(section) {
             unmapped = true;
         else {
             for (let value in array_or_empty(converted.domains))
-                push_unique(domains, value);
+                push_unique(domains, value, seen_domains);
             for (let value in array_or_empty(converted.ips))
-                push_unique(ips, value);
+                push_unique(ips, value, seen_ips);
         }
     }
     for (let reference in connections.rule_sets(section))
@@ -1676,9 +1685,9 @@ function section_converted_lists(section) {
             unmapped = true;
         else {
             for (let value in array_or_empty(converted.domains))
-                push_unique(domains, value);
+                push_unique(domains, value, seen_domains);
             for (let value in array_or_empty(converted.ips))
-                push_unique(ips, value);
+                push_unique(ips, value, seen_ips);
         }
     }
     for (let reference in list_values(section, "domain_ip_lists")) {
@@ -1693,9 +1702,9 @@ function section_converted_lists(section) {
             unmapped = true;
         else {
             for (let value in array_or_empty(converted.domains))
-                push_unique(domains, value);
+                push_unique(domains, value, seen_domains);
             for (let value in array_or_empty(converted.ips))
-                push_unique(ips, value);
+                push_unique(ips, value, seen_ips);
         }
     }
     let result = { domains, ips, unmapped };
@@ -1710,9 +1719,10 @@ function section_has_unmapped_domain_list(section) {
 
 function usable_xray_matchers(values) {
     let result = [];
+    let seen = {};
     for (let value in array_or_empty(values))
         if (xray_geodata.dat_matcher_usable(value))
-            push_unique(result, value);
+            push_unique(result, value, seen);
     return result;
 }
 
@@ -1735,75 +1745,42 @@ function as_xray_domain_matcher(kind, value) {
 
 function section_domain_matchers(section) {
     let result = [];
+    let seen = {};
     for (let value in csv_values(section, "domain", "domains"))
-        push_unique(result, as_xray_domain_matcher("domain", value));
+        push_unique(result, as_xray_domain_matcher("domain", value), seen);
     for (let value in csv_values(section, "domain_suffix", "domains"))
-        push_unique(result, as_xray_domain_matcher("domain_suffix", value));
+        push_unique(result, as_xray_domain_matcher("domain_suffix", value), seen);
     for (let value in csv_values(section, "domain_keyword", "generic"))
-        push_unique(result, as_xray_domain_matcher("domain_keyword", value));
+        push_unique(result, as_xray_domain_matcher("domain_keyword", value), seen);
     for (let value in csv_values(section, "domain_regex", "generic"))
-        push_unique(result, as_xray_domain_matcher("domain_regex", value));
+        push_unique(result, as_xray_domain_matcher("domain_regex", value), seen);
 
     for (let value in list_values(section, "domain"))
-        push_unique(result, as_xray_domain_matcher("domain_suffix", value));
+        push_unique(result, as_xray_domain_matcher("domain_suffix", value), seen);
     for (let value in list_values(section, "domain_suffix_text"))
-        push_unique(result, as_xray_domain_matcher("domain_suffix", value));
+        push_unique(result, as_xray_domain_matcher("domain_suffix", value), seen);
     for (let value in list_values(section, "domain_list"))
-        push_unique(result, as_xray_domain_matcher("domain_suffix", value));
+        push_unique(result, as_xray_domain_matcher("domain_suffix", value), seen);
     for (let value in section_converted_lists(section).domains)
-        push_unique(result, as_xray_domain_matcher("domain_suffix", value));
+        push_unique(result, as_xray_domain_matcher("domain_suffix", value), seen);
     return usable_xray_matchers(result);
-}
-
-function section_user_domain_hosts(section) {
-    let result = [];
-    for (let key in [ "domain", "domain_suffix_text", "domain_list" ]) {
-        for (let blob in list_values(section, key)) {
-            for (let item in split(as_string(blob), /[,; \t\r\n]+/)) {
-                item = trim(replace(as_string(item), /^https?:\/\//, ""));
-                let slash = index(item, "/");
-                if (slash >= 0)
-                    item = substr(item, 0, slash);
-                if (index(item, "full:") == 0)
-                    item = substr(item, 5);
-                if (index(item, "domain:") == 0)
-                    item = substr(item, 7);
-                item = trim(item);
-                if (item != "" && match(item, /^[A-Za-z0-9._-]+$/) != null)
-                    push_unique(result, lc(item));
-            }
-        }
-    }
-    return result;
 }
 
 function section_ip_matchers(section) {
     let result = [];
+    let seen = {};
     for (let value in csv_values(section, "ip_cidr", "subnets"))
-        push_unique(result, value);
+        push_unique(result, value, seen);
     for (let value in csv_values(section, "subnet", "subnets"))
-        push_unique(result, value);
+        push_unique(result, value, seen);
     for (let key in [ "subnet", "ip_cidr", "user_subnet" ]) {
         for (let value in list_values(section, key))
-            push_unique(result, value);
+            push_unique(result, value, seen);
         for (let value in list_values(section, key + "_text"))
-            push_unique(result, value);
+            push_unique(result, value, seen);
     }
     for (let value in section_converted_lists(section).ips)
-        push_unique(result, value);
-    if (engine.is_xray_primary()) {
-        let hosts = section_user_domain_hosts(section);
-        let resolved = hostresolve.resolve_hosts(hosts);
-        for (let host in hosts) {
-            let ips = resolved[host];
-            if (type(ips) != "array")
-                continue;
-            for (let ip in ips) {
-                if (match(ip, /^[0-9]+(\.[0-9]+){3}$/) != null)
-                    push_unique(result, ip);
-            }
-        }
-    }
+        push_unique(result, value, seen);
     return usable_xray_matchers(result);
 }
 
@@ -2310,12 +2287,13 @@ function fake_dns_alias_matcher(value) {
 
 function collect_byedpi_real_dns_domains(sections) {
     let domains = [];
+    let seen = {};
     for (let section in array_or_empty(sections)) {
         if (option(section, "action", "") != "byedpi")
             continue;
         for (let value in section_domain_matchers(section)) {
             if (fake_dns_domain_usable(value))
-                push_unique(domains, value);
+                push_unique(domains, value, seen);
         }
     }
     return domains;
@@ -2328,6 +2306,7 @@ function dns_answer_is_route(section) {
 function collect_routed_dns_domains(sections) {
     let blocked = {};
     let domains = [];
+    let seen = {};
     for (let section in array_or_empty(sections)) {
         let action = option(section, "action", "");
         if (action == "bypass" || (action == "dns" && !dns_answer_is_route(section))) {
@@ -2346,7 +2325,7 @@ function collect_routed_dns_domains(sections) {
                 continue;
             blocked[value] = true;
             if (fake_dns_domain_usable(value))
-                push_unique(domains, value);
+                push_unique(domains, value, seen);
         }
     }
     return domains;
@@ -2354,12 +2333,13 @@ function collect_routed_dns_domains(sections) {
 
 function collect_fake_dns_domains(sections) {
     let domains = [];
+    let seen = {};
     let unmapped = false;
     let claimed = {};
     let owned_dns = {};
-    push_unique(domains, "full:fakeip.podkop.fyi");
-    push_unique(domains, "full:ip.podkop.fyi");
-    push_unique(domains, "full:use-application-dns.net");
+    push_unique(domains, "full:fakeip.podkop.fyi", seen);
+    push_unique(domains, "full:ip.podkop.fyi", seen);
+    push_unique(domains, "full:use-application-dns.net", seen);
     for (let section in array_or_empty(sections)) {
         let claim_action = option(section, "action", "");
         if (claim_action != "dns" && claim_action != "byedpi")
@@ -2384,7 +2364,7 @@ function collect_fake_dns_domains(sections) {
             if (claimed[value])
                 continue;
             if (fake_dns_domain_usable(value))
-                push_unique(domains, value);
+                push_unique(domains, value, seen);
         }
     }
     return { domains, unmapped };
@@ -2479,6 +2459,13 @@ function pin_custom_dns_hosts(hosts, lookup_names) {
                 add_dns_host(hosts, name, ip);
         }
     }
+}
+
+function dns_query_parallel() {
+    if (lc(option(settings_section(), "dns_query_mode", "parallel")) != "sequential")
+        return true;
+    return length(settings_list("dns_server", "")) < 2 &&
+        length(settings_list("bootstrap_dns_server", "")) < 2;
 }
 
 function primary_dns_config(sections) {
@@ -2627,7 +2614,7 @@ function primary_dns_config(sections) {
         queryStrategy: xray_query_strategy(),
         disableCache: false,
         disableFallbackIfMatch: true,
-        enableParallelQuery: true,
+        enableParallelQuery: dns_query_parallel(),
         serveStale: true,
         serveExpiredTTL: dns_cache_ttl(),
         timeoutMs: 2000,
@@ -2704,6 +2691,9 @@ function push_tproxy_rule(config, target, extra) {
 function plane_fallback_tag() {
     if (engine.need_singbox_sidecar())
         return xray_constants.SINGBOX_SIDECAR_TAG;
+    if (bool_option(settings_section(), "capture_all", false) &&
+        bool_option(settings_section(), "block_unmatched", false))
+        return xray_constants.BLACKHOLE_TAG;
     return xray_constants.FREEDOM_TAG;
 }
 
@@ -3323,8 +3313,6 @@ function section_tproxy_source_list(section) {
     let sources = [];
     for (let value in list_values(section, "fully_routed_ips"))
         push_unique(sources, value);
-    for (let extra in device_route.ips_for(option(section, ".name", "")))
-        push_unique(sources, extra);
     let denied = section_source_list(section, "excluded_source_ips");
     sources = source_list_without(sources, denied);
     return sources_punched_by_exclusions(sources, denied);
@@ -3733,7 +3721,7 @@ function add_byedpi_outbound(config, taken, section) {
     taken[tag] = true;
 }
 
-function add_zapret_outbound(config, taken, section, action_name) {
+function add_zapret_outbound(config, taken, section, action_name, ports) {
     let name = option(section, ".name", "");
     let index = enabled_action_index(action_name, section);
     if (name == "" || index <= 0)
@@ -3755,15 +3743,29 @@ function add_zapret_outbound(config, taken, section, action_name) {
         }
     });
     taken[tag] = true;
+    let probe_port = (action_name == "zapret2" ? 17220 : 17120) + index - 1;
+    let probe_in = "zapret-probe-" + name;
+    push(config.inbounds, socks_inbound(probe_in, probe_port));
+    if (type(config.routing) != "object")
+        config.routing = {};
+    if (type(config.routing.rules) != "array")
+        config.routing.rules = [];
+    push(config.routing.rules, {
+        type: "field",
+        inboundTag: [ probe_in ],
+        outboundTag: tag
+    });
+    if (type(ports) == "object")
+        ports[sb_constants.outbound_tag(name)] = probe_port;
 }
 
-function add_native_policy_outbounds(config, taken) {
+function add_native_policy_outbounds(config, taken, ports) {
     for (let section in enabled_sections_any()) {
         let action = option(section, "action", "");
         if (action == "byedpi")
             add_byedpi_outbound(config, taken, section);
         else if (action == "zapret" || action == "zapret2")
-            add_zapret_outbound(config, taken, section, action);
+            add_zapret_outbound(config, taken, section, action, ports);
     }
 }
 
@@ -3990,54 +3992,6 @@ function apply_xray_servers(config) {
     }
 }
 
-function apply_temporary_device_routes(config) {
-    if (!engine.is_xray_primary())
-        return;
-    let items = [];
-    try {
-        items = device_route.list_routes().items;
-    }
-    catch (e) {
-        return;
-    }
-    if (type(items) != "array" || length(items) == 0)
-        return;
-    let index_at = length(items);
-    while (index_at > 0) {
-        index_at--;
-        let item = items[index_at];
-        let ip = as_string(item.ip);
-        let source = index(ip, ":") >= 0 ? ip + "/128" : ip + "/32";
-        let rule = {
-            type: "field",
-            inboundTag: tproxy_inbound_tags(),
-            source: [ source ]
-        };
-        let target = null;
-        if (item.action == "bypass")
-            target = { outboundTag: xray_constants.FREEDOM_TAG };
-        else if (item.action == "block")
-            target = { outboundTag: xray_constants.BLACKHOLE_TAG };
-        else {
-            for (let section in enabled_sections_any()) {
-                if (option(section, ".name", "") != item.section)
-                    continue;
-                target = section_policy_tproxy_target(section);
-                if (target == null)
-                    target = section_tproxy_target(config, section);
-                break;
-            }
-        }
-        if (target == null)
-            target = { outboundTag: "xray-" + item.section };
-        if (target.balancerTag)
-            rule.balancerTag = target.balancerTag;
-        else
-            rule.outboundTag = as_string(target.outboundTag || ("xray-" + item.section));
-        prepend_routing_rule(config, rule);
-    }
-}
-
 function apply_config_egress_marks(config, nodes_map) {
     nodes_map = object_or_empty(nodes_map);
     for (let section in enabled_xray_sections()) {
@@ -4080,7 +4034,7 @@ function generate_config(output_path, ports_path) {
     apply_balancer_fallbacks(config, nodes_map, fallback_requests);
 
     if (engine.is_xray_primary())
-        add_native_policy_outbounds(config, taken);
+        add_native_policy_outbounds(config, taken, ports);
     if (engine.is_xray_primary())
         apply_dns_client_routes(config);
     if (engine.is_xray_primary())
@@ -4099,8 +4053,6 @@ function generate_config(output_path, ports_path) {
         apply_output_interface(config);
     if (engine.is_xray_primary())
         apply_stats_api(config);
-    if (engine.is_xray_primary())
-        apply_temporary_device_routes(config);
 
     sanitize_generated_config(config);
 
@@ -4129,6 +4081,16 @@ function generate_config(output_path, ports_path) {
     apply_config_egress_marks(config, nodes_map);
     if (!write_json_file(output_path, config))
         generate_fail("failed to write xray config");
+    // Temporary device routes stay out of this file. The same patch used when
+    // the timer starts writes them, and stopping the timer can delete them.
+    if (engine.is_xray_primary() && output_path == xray_constants.XRAY_CONFIG) {
+        try {
+            device_route.apply_live_rules(false);
+        }
+        catch (e) {
+            warn("xray: temporary device routes were not applied: ", e, "\n");
+        }
+    }
 
     slash = rindex(ports_path, "/");
     parent = slash > 0 ? substr(ports_path, 0, slash) : "";

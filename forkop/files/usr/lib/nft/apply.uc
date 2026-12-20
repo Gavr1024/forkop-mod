@@ -11,10 +11,10 @@ let routing_rulesets = require("routing.rulesets");
 let runtime_constants = require("singbox.constants");
 let engine = require("core.engine");
 let foreign_dns = require("routing.foreign_dns");
-let hostresolve = require("core.hostresolve");
 let xray_constants = require("xray.constants");
 let device_pause = require("service.device_pause");
 let device_route = require("service.device_route");
+let constants = require("core.constants");
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const DNS_SOURCE_SET = "forkop_dns_sources";
 const DNS_SOURCE6_SET = "forkop_dns_sources6";
@@ -1290,6 +1290,10 @@ function section_has_unresolved_domain_lists(section) {
     return option(section, "domain_ip_lists", "") != "";
 }
 
+function lan_capture_all_needed() {
+    return bool_option(uci_settings(), "capture_all", false);
+}
+
 function xray_list_catch_all_needed() {
     if (!engine.is_xray_primary())
         return false;
@@ -1359,8 +1363,6 @@ function nft_install_foreign_dns(table, interface_set) {
 }
 
 function xray_disable_quic_needed() {
-    if (!engine.is_xray_primary())
-        return false;
     return bool_option(uci_settings(), "disable_quic", false);
 }
 
@@ -1503,8 +1505,8 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
     ]))
         return false;
 
-    if (xray_list_catch_all_needed()) {
-        log_info("Xray list catch-all: LAN traffic enters TPROXY so community lists match by name");
+    if (xray_list_catch_all_needed() || lan_capture_all_needed()) {
+        log_info("LAN catch-all: TCP and UDP from the home network enter the selected engine");
         if (!nft_add_rule(table, "mangle", [ "iifname", "@" + as_string(interface_set), "ip", "daddr", "!=", "@" + as_string(localv4_set), "meta", "l4proto", "tcp", "meta", "mark", "set", fakeip_mark, "counter" ]) ||
             !nft_add_rule(table, "mangle", [ "iifname", "@" + as_string(interface_set), "ip", "daddr", "!=", "@" + as_string(localv4_set), "meta", "l4proto", "udp", "meta", "mark", "set", fakeip_mark, "counter" ]) ||
             !nft_add_rule(table, "mangle", [ "iifname", "@" + as_string(interface_set), "ip6", "daddr", "!=", "@" + as_string(localv6_set), "meta", "l4proto", "tcp", "meta", "mark", "set", fakeip_mark, "counter" ]) ||
@@ -2473,14 +2475,12 @@ function nft_create_full_runtime_from_uci(rt_table, table, localv4_set, common_s
     log_info("nftables runtime model is ready");
     if (!nft_add_section_priority_rules_from_sections(uci_sections("section"), table, interface_set, localv4_set, localv6_set, fakeip_mark, fakeip_range, fakeip6_range))
         log_debug("nftables section priority rules incomplete; FakeIP TPROXY is still active");
-    if (!intercept) {
-        if (!nft_create_provider_output_rules_from_uci(table, "zapret", zapret_bin, zapret_route_mark_base, zapret_queue_base, zapret_desync_mark, zapret_desync_mark_postnat))
-            log_debug("nftables zapret output rules skipped");
-        if (!nft_create_provider_output_rules_from_uci(table, "zapret2", zapret2_bin, zapret2_route_mark_base, zapret2_queue_base, zapret2_desync_mark, zapret2_desync_mark_postnat))
-            log_debug("nftables zapret2 output rules skipped");
-        if (!nft_create_runtime_output_rules(table, localv4_set, common_set, port_set, ip_port_set, fakeip_mark, fakeip_range, localv6_set, common6_set, ip_port6_set, fakeip6_range))
-            log_debug("nftables output TPROXY rules skipped");
-    }
+    if (!nft_create_provider_output_rules_from_uci(table, "zapret", zapret_bin, zapret_route_mark_base, zapret_queue_base, zapret_desync_mark, zapret_desync_mark_postnat))
+        log_debug("nftables zapret output rules skipped");
+    if (!nft_create_provider_output_rules_from_uci(table, "zapret2", zapret2_bin, zapret2_route_mark_base, zapret2_queue_base, zapret2_desync_mark, zapret2_desync_mark_postnat))
+        log_debug("nftables zapret2 output rules skipped");
+    if (!intercept && !nft_create_runtime_output_rules(table, localv4_set, common_set, port_set, ip_port_set, fakeip_mark, fakeip_range, localv6_set, common6_set, ip_port6_set, fakeip6_range))
+        log_debug("nftables output TPROXY rules skipped");
     device_route.install_from_file();
     nft_install_egress_limits(table, outbound_mark, zapret_route_mark_base, zapret2_route_mark_base);
     return true;
@@ -2535,6 +2535,22 @@ function nft_enable_router_output_intercept(table, localv4_set, outbound_mark, e
         return false;
     if (!nft_add_rule(table, "output_redirect", [ "meta", "mark", "&", byedpi_egress_mark(), "==", byedpi_egress_mark(), "counter", "return" ]))
         return false;
+    let seen_mark = {};
+    for (let mark in [
+        constants.ZAPRET_ROUTE_MARK_BASE,
+        constants.ZAPRET2_ROUTE_MARK_BASE,
+        constants.ZAPRET_DESYNC_MARK,
+        constants.ZAPRET_DESYNC_MARK_POSTNAT,
+        constants.ZAPRET2_DESYNC_MARK,
+        constants.ZAPRET2_DESYNC_MARK_POSTNAT
+    ]) {
+        mark = as_string(mark || "");
+        if (mark == "" || seen_mark[mark])
+            continue;
+        seen_mark[mark] = true;
+        if (!nft_add_rule(table, "output_redirect", [ "meta", "mark", "&", mark, "==", mark, "return" ]))
+            return false;
+    }
     return nft_add_rule(table, "output_redirect", [
         "meta", "l4proto", "tcp", "counter", "redirect", "to", ":" + port
     ]);
@@ -2794,12 +2810,6 @@ function nft_add_section_fully_routed_sources(section, table, chunk_size_text) {
         seen[source_ip] = true;
         push(values, source_ip);
     }
-    for (let extra in device_route.ips_for(section[".name"])) {
-        if (extra == "" || seen[extra])
-            continue;
-        seen[extra] = true;
-        push(values, extra);
-    }
 
     if (length(values) == 0)
         return true;
@@ -2903,37 +2913,6 @@ function resolve_host_is_fake_or_self(addr, dns_server) {
 }
 
 function nft_add_resolved_section_domains(section, table) {
-    if (!engine.is_xray_primary())
-        return true;
-    try {
-        let hosts = section_inline_nftset_domains(section);
-        if (length(hosts) == 0)
-            return true;
-        let sets = section_priority_sets(section);
-        let resolved = hostresolve.resolve_hosts(hosts);
-        let addresses = [];
-        let found = [];
-        let missed = 0;
-        for (let host in hosts) {
-            let ips = resolved[host];
-            if (type(ips) != "array" || length(ips) == 0) {
-                missed++;
-                continue;
-            }
-            for (let ip in ips)
-                push(addresses, ip);
-            push(found, host + "=" + join("/", ips));
-        }
-        if (length(addresses) > 0 &&
-            !nft_add_csv_chunks_to_family_sets(join(",", addresses), table, sets.subnets, sets.subnets6, "ips", "", 5000))
-            log_debug("Xray domain nft intercept failed for " + as_string(section[".name"]));
-        if (missed > 0)
-            log_debug("Xray domain nft intercept missed " + as_string(missed) + " host(s) in " + as_string(section[".name"]));
-        if (length(found) > 0)
-            log_debug("Xray domain nft intercept: " + join(", ", found));
-    } catch (e) {
-        log_debug("Xray domain nft intercept skipped: " + as_string(e));
-    }
     return true;
 }
 
@@ -3056,9 +3035,6 @@ function nft_populate_runtime_set_for_section(section, deferred_sections, table,
             return false;
 
         if (!nft_restore_ruleset_subnets(section, table))
-            return false;
-
-        if (!nft_add_resolved_section_domains(section, table))
             return false;
 
         if (!nft_add_inline_ip_cidr_matchers(ip_values, ports, table, sets.subnets, sets.ip_ports, 5000, sets.subnets6, sets.ip6_ports))

@@ -7,7 +7,27 @@ function as_string(value) {
 }
 
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
-const LIB_DIR = getenv("FORKOP_LIB") || "/usr/lib/forkop";
+const SOURCE_LIB = getenv("FORKOP_SOURCE_LIB") || "/usr/lib/forkop";
+
+function library_ready(path) {
+    return fs.stat(as_string(path) + "/service/initd.uc") != null;
+}
+
+function resolved_library() {
+    let configured = getenv("FORKOP_LIB");
+    if (configured != null && configured != "" && configured != SOURCE_LIB && library_ready(configured))
+        return configured;
+    if (as_string(getenv("FORKOP_BYTECODE_CACHE") || "1") == "0")
+        return SOURCE_LIB;
+    try {
+        return loadfile(SOURCE_LIB + "/core/bytecode.uc")().refresh();
+    }
+    catch (e) {
+        return SOURCE_LIB;
+    }
+}
+
+const LIB_DIR = resolved_library();
 const BIN_PATH = getenv("FORKOP_BIN") || "/usr/bin/forkop";
 const SERVICE_INIT = getenv("FORKOP_SERVICE_INIT") || "/etc/init.d/forkop";
 
@@ -39,7 +59,7 @@ function restore_dnsmasq_failsafe() {
     let module = module_path("dns/apply.uc");
     if (!file_readable(module))
         return;
-    system(command_from_args([ "ucode", "-L", LIB_DIR, module, "failsafe-restore" ]) + " >/dev/null 2>&1");
+    system("FORKOP_LIB=" + shell_quote(LIB_DIR) + " " + command_from_args([ "ucode", "-L", LIB_DIR, module, "failsafe-restore" ]) + " >/dev/null 2>&1");
 }
 
 function restore_dnsmasq_failsafe_on_loader_failure(command) {
@@ -334,7 +354,7 @@ function run_spec(command, spec, user_args) {
     for (let i = 0; i < count; i++)
         push(args, user_args[i] || "");
 
-    return normalize_status(system(command_from_args(args)));
+    return normalize_status(system("FORKOP_LIB=" + shell_quote(LIB_DIR) + " " + command_from_args(args)));
 }
 
 function main() {

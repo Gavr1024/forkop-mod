@@ -1592,9 +1592,18 @@ function section_is_byedpi(section_name) {
     return as_string(section.action || "") == "byedpi";
 }
 
+function section_is_zapret(section_name) {
+    section_name = as_string(section_name);
+    if (section_name == "" || !uci_core.available())
+        return false;
+    let section = object_or_empty(uci_core.get_all(CONFIG_NAME, section_name));
+    let action = as_string(section.action || "");
+    return action == "zapret" || action == "zapret2";
+}
+
 function latency_worker(path, latency_type, tag, timeout, section) {
     let status = 1;
-    if (section_is_byedpi(section)) {
+    if (section_is_byedpi(section) || section_is_zapret(section)) {
         let method = latency_clash_method(latency_type).method;
         status = command_status(command_from_args([ BIN_PATH, "clash_api", method, tag, timeout, path ]) + " >/dev/null 2>&1");
     }
