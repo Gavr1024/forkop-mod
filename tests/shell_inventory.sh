@@ -63,7 +63,7 @@ if grep -n -E '#!/bin/(ba)?sh|exec[[:space:]]+ucode|run_module\(|FORKOP_COMMAND'
   fail "/usr/bin/forkop must not regress to a shell loader or shell router"
 fi
 
-grep -Fq 'FORKOP_INITD_UC="$FORKOP_LIB/service/initd.uc"' "$FORKOP_INIT" ||
+grep -Fq '"$lib/service/initd.uc"' "$FORKOP_INIT" ||
   fail "init.d must delegate service orchestration to service/initd.uc"
 grep -Fq 'initd_ucode start-service' "$FORKOP_INIT" ||
   fail "init.d start path must delegate to ucode"

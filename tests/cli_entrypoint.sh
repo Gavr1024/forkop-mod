@@ -37,6 +37,10 @@ grep -Fq 'function show_help()' "$FORKOP_BIN" ||
 fake_lib="$WORK_DIR/lib"
 mkdir -p "$fake_lib/service" "$fake_lib/diagnostics" "$fake_lib/components" "$fake_lib/dns"
 
+cat >"$fake_lib/service/initd.uc" <<'UCODE'
+#!/usr/bin/env ucode
+UCODE
+
 cat >"$fake_lib/diagnostics/runtime.uc" <<'UCODE'
 #!/usr/bin/env ucode
 print("diagnostics\t", ARGV[0], "\t", ARGV[1] || "", "\t", ARGV[2] || "", "\t", ARGV[3] || "", "\n");
