@@ -153,6 +153,8 @@ function show_help() {
     print("    speed_limit_status      Get the live speed limit and dropped packets\n");
     print("    get_xray_connections    Get Xray plane connections as JSON\n");
     print("    get_xray_nodes          Get Xray section outbounds as JSON\n");
+    print("    get_home_access         Get home-access reverse bridge status as JSON\n");
+    print("    setup_home_panel <json> Create the 3x-ui home connections from the router\n");
     print("    set_xray_group_proxy    Pin an Xray section to a specific outbound\n");
     print("    restart_xray_outbound <tag>\n");
     print("                            Turn one Xray outbound off or back on\n");
@@ -283,6 +285,8 @@ function command_spec(command) {
         speed_limit_status: [ "diagnostics/speed_limit.uc", "status", 0 ],
         get_xray_connections: [ "xray/runtime.uc", "connections", 0 ],
         get_xray_nodes: [ "xray/runtime.uc", "nodes", 0 ],
+        get_home_access: [ "xray/runtime.uc", "home-access", 0 ],
+        setup_home_panel: [ "xray/home_panel.uc", "setup", 1 ],
         set_xray_group_proxy: [ "xray/runtime.uc", "select-outbound", 2 ],
         restart_xray_outbound: [ "xray/runtime.uc", "restart-outbound", 1 ],
         set_xray_section_outbounds: [ "xray/runtime.uc", "set-section-outbounds", 2 ],

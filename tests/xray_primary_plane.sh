@@ -128,6 +128,26 @@ extract_fn "$XRAY_OUT" "apply_xdrive_mux" | grep -F 'concurrency: 128' >/dev/nul
   fail "XDRIVE must pack 128 connections into one channel"
 extract_fn "$XRAY_OUT" "apply_mux" | grep -F 'concurrency = 8' >/dev/null ||
   fail "ordinary Mux must stay at 8 connections"
+extract_fn "$XRAY_OUT" "xray_multiplex_in_settings" | grep -F 'parts[2] > 9' >/dev/null ||
+  fail "Mux must stay on the old block through Xray 26.11.9"
+extract_fn "$XRAY_OUT" "xray_version_text" | grep -F 'xray_version_cache.ready' >/dev/null ||
+  fail "Xray version must be read once per config, not once per server"
+extract_fn "$XRAY_OUT" "xray_version_text" | grep -F 'xray_binary_version_text' >/dev/null ||
+  fail "Mux format must follow the installed Xray binary"
+extract_fn "$XRAY_OUT" "xray_version_text" | grep -F 'xray_stored_version_text' >/dev/null ||
+  fail "Mux format must fall back to the saved Xray version when the binary cannot report one"
+bin_line="$(extract_fn "$XRAY_OUT" "xray_version_text" | grep -n 'xray_binary_version_text' | head -1 | cut -d: -f1)"
+file_line="$(extract_fn "$XRAY_OUT" "xray_version_text" | grep -n 'xray_stored_version_text' | head -1 | cut -d: -f1)"
+[ -n "$bin_line" ] && [ -n "$file_line" ] && [ "$bin_line" -lt "$file_line" ] ||
+  fail "a saved Xray version must not override the installed binary"
+extract_fn "$XRAY_OUT" "apply_mux" | grep -F 'settings.multiplex = settings_multiplex' >/dev/null ||
+  fail "Xray newer than 26.11.9 must write settings.multiplex for VLESS and VMess"
+extract_fn "$XRAY_OUT" "settings_multiplex" | grep -F 'xudpMaxInnerConns = -1' >/dev/null &&
+  fail "new multiplex rejects a negative xudp count"
+extract_fn "$XRAY_OUT" "apply_xdrive_mux" | grep -F 'maxInnerConns: 128' >/dev/null ||
+  fail "XDRIVE on a new core must still pack 128 connections"
+grep -F 'delete outbound.settings.multiplex' "$XRAY_GEN" >/dev/null ||
+  fail "home reverse must not keep VLESS multiplex"
 extract_fn "$XRAY_OUT" "apply_mux" | grep -F 'vision' >/dev/null ||
   fail "VLESS Vision must not be wrapped in Mux"
 extract_fn "$XRAY_GEN" "section_mux_spec" | grep -F 'xray_mux_enabled' >/dev/null ||
@@ -225,6 +245,16 @@ awk '
   fail "ucode binds names at definition time; section_policy_tproxy_target must be defined before apply_primary_tproxy_routes"
 extract_fn "$XRAY_GEN" "section_tproxy_target" | grep -F 'section_socks_route_target' >/dev/null ||
   fail "Xray sections must keep SOCKS inbound target (balancer or first leaf)"
+extract_fn "$XRAY_GEN" "singbox_sidecar_outbound" | grep -F 'servers:' >/dev/null &&
+  fail "sing-box sidecar SOCKS must use a flat address, not settings.servers"
+extract_fn "$XRAY_GEN" "singbox_sidecar_outbound" | grep -F 'address: xray_constants.SINGBOX_SIDECAR_LISTEN' >/dev/null ||
+  fail "sing-box sidecar SOCKS must dial the sidecar address directly"
+extract_fn "$XRAY_GEN" "ensure_singbox_fullroute_outbound" | grep -F 'servers:' >/dev/null &&
+  fail "sing-box section SOCKS must use a flat address, not settings.servers"
+extract_fn "$XRAY_OUT" "flatten_vnext" | grep -F 'delete settings.vnext' >/dev/null ||
+  fail "a flat VLESS outbound must not keep the removed vnext list"
+extract_fn "$XRAY_OUT" "flatten_servers" | grep -F 'delete settings.servers' >/dev/null ||
+  fail "a flat outbound must not keep the removed servers list"
 extract_fn "$XRAY_GEN" "section_tproxy_target" | grep -F 'SINGBOX_SIDECAR_TAG' >/dev/null ||
   fail "sing-box sections must hand restored FakeDNS names to the sidecar, not 198.18.x"
 extract_fn "$XRAY_GEN" "apply_section_tproxy_matchers" | grep -F 'push_tproxy_rule' >/dev/null ||

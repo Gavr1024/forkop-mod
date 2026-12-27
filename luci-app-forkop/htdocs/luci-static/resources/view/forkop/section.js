@@ -9,6 +9,7 @@
 "require view.forkop.local_devices as localDevices";
 "require view.forkop.main as main";
 "require view.forkop.settings as settings";
+"require view.forkop.qrcode as qrcode";
 
 const UCI_PACKAGE = main.FORKOP_UCI_PACKAGE;
 const ACTION_PROVIDERS_AVAILABILITY_EVENT =
@@ -8525,6 +8526,8 @@ function getActionOptionLabel(action) {
       return "Zapret2";
     case "byedpi":
       return "ByeDPI";
+    case "home_access":
+      return "3x-ui";
     case "outbound":
       return _("JSON outbound");
     case "proxy":
@@ -8535,6 +8538,12 @@ function getActionOptionLabel(action) {
 
 function getRuleActionDisplayValue(section_id) {
   const action = getRuleResolvedAction(section_id);
+
+  if (action === "home_access") {
+    return uci.get(UCI_PACKAGE, section_id, "home_access_method") === "vless"
+      ? "VLESS"
+      : "3x-ui";
+  }
 
   if (action === "zapret") {
     return "Zapret";
@@ -8572,6 +8581,666 @@ function populateActionOptionValues(option) {
   if (isByedpiInstalledForUi()) {
     option.value("byedpi", getActionOptionLabel("byedpi"));
   }
+}
+
+function homeAccessSectionIds(sectionRef) {
+  const configName = sectionRef.uciconfig || sectionRef.map.config;
+  const sections = sectionRef.map.data.sections(configName, "section") || [];
+  const ids = [];
+
+  for (let i = 0; i < sections.length; i += 1) {
+    const id = sections[i] && sections[i][".name"];
+    if (id && uci.get(UCI_PACKAGE, id, "action") === "home_access") {
+      ids.push(id);
+    }
+  }
+
+  return ids;
+}
+
+function excludeHomeAccessSections(sectionRef) {
+  const original = sectionRef.cfgsections;
+
+  sectionRef.cfgsections = function () {
+    const ids = original.apply(this, arguments) || [];
+    return ids.filter(
+      (id) => uci.get(UCI_PACKAGE, id, "action") !== "home_access",
+    );
+  };
+}
+
+function wrapHomeLinkControl(node) {
+  const field =
+    node && node.querySelector
+      ? node.querySelector("textarea, input") || node
+      : node;
+  if (field && field.style) {
+    field.setAttribute("wrap", "soft");
+    field.style.whiteSpace = "pre-wrap";
+    field.style.overflowWrap = "anywhere";
+    field.style.wordBreak = "break-all";
+    field.style.width = "100%";
+    field.style.maxWidth = "100%";
+    field.style.boxSizing = "border-box";
+    field.style.overflowX = "hidden";
+  }
+  if (node && node.style && node !== field) {
+    node.style.maxWidth = "100%";
+    node.style.minWidth = "0";
+  }
+  return node;
+}
+
+function copyPhoneLink(text) {
+  const mark = () => {
+    if (ui && typeof ui.addNotification === "function") {
+      ui.addNotification(null, E("p", {}, _("Copied")), "info");
+    }
+  };
+  const fallback = () => {
+    const area = document.createElement("textarea");
+
+    area.value = text;
+    area.setAttribute("readonly", "readonly");
+    area.style.position = "fixed";
+    area.style.top = "0";
+    area.style.left = "0";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+
+    try {
+      if (document.execCommand("copy")) {
+        mark();
+      }
+    } catch (_error) {
+      /* the link stays in the field */
+    }
+
+    document.body.removeChild(area);
+  };
+
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(mark, fallback);
+    return;
+  }
+
+  fallback();
+}
+
+function paintPhoneLinkCursor(field) {
+  if (!field || !field.style) {
+    return;
+  }
+  field.style.cursor = field.readOnly ? "pointer" : "";
+  if (field.readOnly) {
+    field.title = _("Click to copy");
+    return;
+  }
+  field.removeAttribute("title");
+}
+
+function createHomeAccessSectionContent(section) {
+  let o;
+
+  section.tab("settings", _("Settings"));
+
+  o = section.taboption("settings", form.Flag, "enabled", _("Enable"));
+  o.default = "1";
+  o.rmempty = false;
+  o.editable = true;
+  o.width = "6rem";
+  const enabledWrite = o.write;
+  o.write = function (section_id, value) {
+    uci.set(UCI_PACKAGE, section_id, "action", "home_access");
+    return enabledWrite.apply(this, arguments);
+  };
+
+  o = section.taboption(
+    "settings",
+    form.DummyValue,
+    "_action_display",
+    _("Action"),
+  );
+  o.modalonly = false;
+  o.rawhtml = true;
+  o.cfgvalue = function (section_id) {
+    return getRuleActionDisplayMarkup(section_id);
+  };
+  o.textvalue = function (section_id) {
+    return getRuleActionDisplayValue(section_id);
+  };
+  o.width = "7rem";
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "label",
+    _("Section name"),
+    _("Visible name of this section"),
+  );
+  o.rmempty = false;
+  o.modalonly = true;
+  o.load = function (section_id) {
+    return uci.get(UCI_PACKAGE, section_id, "label") || section_id;
+  };
+
+  o = section.taboption(
+    "settings",
+    form.ListValue,
+    "home_access_method",
+    _("Where the links come from"),
+    _("3x-ui configures the panel. VLESS is for links you already have, from a panel you set up yourself or with a script."),
+  );
+  o.value("3xui", "3x-ui");
+  o.value("vless", "VLESS");
+  o.default = "3xui";
+  o.rmempty = false;
+  o.modalonly = true;
+  o.cfgvalue = function (section_id) {
+    return uci.get(UCI_PACKAGE, section_id, "home_access_method") || "3xui";
+  };
+  o.write = function (section_id, value) {
+    uci.set(UCI_PACKAGE, section_id, "action", "home_access");
+    uci.set(UCI_PACKAGE, section_id, "home_access_method", value || "3xui");
+  };
+  o.onchange = function (_event, section_id, value) {
+    const phone = (this.section.children || []).find(
+      (child) => child && child.option === "home_access_phone",
+    );
+    if (!phone) {
+      return;
+    }
+    let method = `${value || ""}`.trim();
+    if (!method) {
+      const live = liveWidgetValue("home_access_method", section_id);
+      method = live != null ? `${live}`.trim() : "";
+    }
+    const ownLinks = method === "vless";
+    phone.readonly = !ownLinks;
+    const node = document.getElementById(phone.cbid(section_id));
+    const field = node && node.querySelector
+      ? node.querySelector("textarea, input") || node
+      : node;
+    if (field) {
+      field.readOnly = !ownLinks;
+      paintPhoneLinkCursor(field);
+    }
+  };
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_panel",
+    _("Panel address"),
+    _("The same address as in the browser, including the secret path."),
+  );
+  o.modalonly = true;
+  o.placeholder = "https://203.0.113.10:2053/secret";
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_user",
+    _("Panel username"),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_pass",
+    _("Panel password"),
+  );
+  o.modalonly = true;
+  o.password = true;
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_otp",
+    _("Authenticator code"),
+    _("Only if the panel asks for a second factor."),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_reality",
+    _("Reality domain"),
+    _("The target site. Its certificate supplies the SNI list."),
+  );
+  o.modalonly = true;
+  o.placeholder = "example.com";
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_router_port",
+    _("VPS port for the router"),
+  );
+  o.modalonly = true;
+  o.default = "443";
+  o.placeholder = "443";
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_phone_port",
+    _("VPS port for the phone"),
+  );
+  o.modalonly = true;
+  o.default = "8443";
+  o.placeholder = "8443";
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_host",
+    _("Address in the links"),
+    _("IP address or domain clients use to reach the VPS. Empty uses the panel address."),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.depends("home_access_method", "3xui");
+
+  o = section.taboption(
+    "settings",
+    form.Value,
+    "home_access_domain",
+    _("Channel name"),
+    _("The reverse tag, for example home.lan."),
+  );
+  o.modalonly = true;
+  o.placeholder = "home.lan";
+  o.rmempty = false;
+
+  o = section.taboption(
+    "settings",
+    form.ListValue,
+    "home_access_exit",
+    _("Where phone traffic goes"),
+    _("The router uses this choice. The 3x-ui button writes it on the VPS too. With your own VLESS links, set the same routing on the VPS."),
+  );
+  o.modalonly = true;
+  o.rmempty = false;
+  o.default = "all";
+  o.value("all", _("Home addresses and the internet"));
+  o.value("lan", _("Only home addresses"));
+
+  o = section.taboption("settings", form.DummyValue, "_home_panel_setup", _("Panel"));
+  o.modalonly = true;
+  o.depends("home_access_method", "3xui");
+  o.cfgvalue = function () {
+    return "";
+  };
+  o.write = function () {};
+  o.remove = function () {};
+  o.renderWidget = function (section_id) {
+    const read = (key) => {
+      const option = (this.section.children || []).find(
+        (child) => child && child.option === key,
+      );
+      const text = (value) => {
+        if (value == null) {
+          return "";
+        }
+        if (Array.isArray(value)) {
+          return `${value[0] || ""}`.trim();
+        }
+        return `${value}`.trim();
+      };
+      if (option && typeof option.formvalue === "function") {
+        try {
+          const value = text(option.formvalue(section_id));
+          if (value) {
+            return value;
+          }
+        } catch (_error) {
+          /* the widget is not mounted yet */
+        }
+      }
+      if (option && typeof option.getUIElement === "function") {
+        const widget = option.getUIElement(section_id);
+        if (widget && typeof widget.getValue === "function") {
+          const value = text(widget.getValue());
+          if (value) {
+            return value;
+          }
+        }
+      }
+      const live = liveWidgetValue(key, section_id);
+      if (live != null && text(live)) {
+        return text(live);
+      }
+      return text(uci.get(UCI_PACKAGE, section_id, key));
+    };
+    const writeField = (key, value) => {
+      uci.set(UCI_PACKAGE, section_id, key, value);
+      const option = (this.section.children || []).find(
+        (child) => child && child.option === key,
+      );
+      const apply = (target) => {
+        if (!target) {
+          return;
+        }
+        if (typeof target.setValue === "function") {
+          target.setValue(value);
+        }
+        const input = target.querySelector
+          ? target.querySelector("input, textarea, select")
+          : null;
+        const field = input || target;
+        if (field && "value" in field) {
+          field.value = value;
+          if (typeof field.dispatchEvent === "function") {
+            field.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+      };
+      if (option && typeof option.getUIElement === "function") {
+        apply(option.getUIElement(section_id));
+      }
+      if (option && typeof option.cbid === "function") {
+        apply(document.getElementById(option.cbid(section_id)));
+      }
+    };
+    return E(
+      "button",
+      {
+        class: "btn cbi-button cbi-button-action",
+        type: "button",
+        click: (event) => {
+          event.preventDefault();
+          const button = event.currentTarget;
+          button.disabled = true;
+          const finish = (result) => {
+            button.disabled = false;
+            const stdout = `${(result && result.stdout) || ""}`.trim();
+            const stderr = `${(result && result.stderr) || ""}`.trim();
+            const thrown = `${(result && result.message) || ""}`.trim();
+            const parse = (text) => {
+              if (!text) {
+                return null;
+              }
+              try {
+                return JSON.parse(text);
+              } catch (_error) {
+                const start = text.indexOf("{");
+                const end = text.lastIndexOf("}");
+                if (start >= 0 && end > start) {
+                  try {
+                    return JSON.parse(text.slice(start, end + 1));
+                  } catch (_again) {
+                    return null;
+                  }
+                }
+                return null;
+              }
+            };
+            const body = parse(stdout) || parse(stderr);
+            if (!body || body.success !== true) {
+              const detail =
+                (body && body.message) ||
+                stderr ||
+                (thrown && thrown !== "Command failed" ? thrown : "") ||
+                stdout;
+              ui.addNotification(null, E("p", {}, detail || _("Could not configure the panel")), "warning");
+              return;
+            }
+            uci.set(UCI_PACKAGE, section_id, "action", "home_access");
+            uci.set(UCI_PACKAGE, section_id, "home_access_method", "3xui");
+            writeField("home_access_link", body.router_link || "");
+            writeField("home_access_phone", body.phone_link || "");
+            const root = button.closest ? button.closest(".cbi-modal") || document : document;
+            const qr = root.querySelector("[data-forkop-home-qr='1']");
+            if (qr && typeof qr.paint === "function") {
+              qr.paint(body.phone_link || "");
+            }
+            ui.addNotification(null, E("p", {}, body.message || _("Panel configured")), "info");
+          };
+          fs.exec("/usr/bin/forkop", [
+            "setup_home_panel",
+            JSON.stringify({
+              panel: read("home_access_panel"),
+              user: read("home_access_user"),
+              pass: read("home_access_pass"),
+              otp: read("home_access_otp"),
+              reality: read("home_access_reality"),
+              router_port: read("home_access_router_port") || "443",
+              phone_port: read("home_access_phone_port") || "8443",
+              host: read("home_access_host"),
+              channel: read("home_access_domain") || "home.lan",
+              exit: read("home_access_exit") || "all",
+            }),
+          ]).then(finish, (error) => {
+            finish(error || {});
+          });
+        },
+      },
+      _("Configure the panel"),
+    );
+  };
+
+  o = section.taboption(
+    "settings",
+    form.TextValue,
+    "home_access_link",
+    _("VLESS link for the router"),
+    _("The router keeps the reverse channel with this link. With 3x-ui the button fills it in. With VLESS, paste the link from your panel."),
+  );
+  o.modalonly = true;
+  o.rows = 3;
+  o.rmempty = true;
+  const renderRouterLink = form.TextValue.prototype.renderWidget;
+  o.renderWidget = function () {
+    const rendered = renderRouterLink.apply(this, arguments);
+    return rendered && typeof rendered.then === "function"
+      ? rendered.then(wrapHomeLinkControl)
+      : wrapHomeLinkControl(rendered);
+  };
+
+  o = section.taboption(
+    "settings",
+    form.Flag,
+    "home_access_detour_enabled",
+    _("Cascade connection"),
+    _("The router's channel to the VPS goes through the selected section. The phone still connects to the VPS. Works through a tunnel: OpenConnect, WireGuard, WARP, MASQUE. Does not work through a proxy: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC."),
+  );
+  o.default = "0";
+  o.rmempty = false;
+  o.modalonly = true;
+  o.write = function (section_id, value) {
+    if (value === "1") {
+      const currentValue =
+        uci.get(UCI_PACKAGE, section_id, "home_access_detour_section") || "";
+      const targetSections = getOutboundDetourTargetSections(section_id);
+      const currentIsValid = targetSections.some(
+        (targetSection) => getUciSectionName(targetSection) === currentValue,
+      );
+      const selectedValue = currentIsValid
+        ? currentValue
+        : getDefaultOutboundDetourSection(section_id);
+      if (selectedValue) {
+        uci.set(
+          UCI_PACKAGE,
+          section_id,
+          "home_access_detour_section",
+          selectedValue,
+        );
+      }
+    }
+    return form.Flag.prototype.write.apply(this, arguments);
+  };
+
+  o = section.taboption(
+    "settings",
+    form.ListValue,
+    "home_access_detour_section",
+    _("Connect through"),
+    _("Select a transit section"),
+  );
+  o.rmempty = false;
+  o.depends("home_access_detour_enabled", "1");
+  o.modalonly = true;
+  o.load = function (section_id) {
+    refreshOutboundDetourSectionOptionValues(this, section_id);
+    return Promise.resolve(
+      uci.get(UCI_PACKAGE, section_id, "home_access_detour_section") || "",
+    );
+  };
+  o.validate = function (section_id, value) {
+    if (!value) {
+      return _("Select an intermediate section");
+    }
+    if (value === section_id) {
+      return _("Current section cannot be used as its own transit section");
+    }
+    return true;
+  };
+
+  o = section.taboption(
+    "settings",
+    form.TextValue,
+    "home_access_phone",
+    _("Phone link"),
+    _("Optional. The router does not use this link. It is only shown as a QR code. With 3x-ui the button fills it in, and a click copies it. With VLESS, paste the link if you want the QR."),
+  );
+  o.modalonly = true;
+  o.rows = 3;
+  o.rmempty = true;
+  o.load = function (section_id) {
+    const live = liveWidgetValue("home_access_method", section_id);
+    const method =
+      live != null && `${live}` !== ""
+        ? `${live}`
+        : uci.get(UCI_PACKAGE, section_id, "home_access_method") || "3xui";
+    this.readonly = method !== "vless";
+    return form.TextValue.prototype.load.apply(this, arguments);
+  };
+  const renderPhoneLink = form.TextValue.prototype.renderWidget;
+  o.renderWidget = function (section_id, option_index, cfgvalue) {
+    const live = liveWidgetValue("home_access_method", section_id);
+    const method =
+      live != null && `${live}` !== ""
+        ? `${live}`
+        : uci.get(UCI_PACKAGE, section_id, "home_access_method") || "3xui";
+    this.readonly = method !== "vless";
+    const rendered = renderPhoneLink.apply(this, arguments);
+    const wire = (node) => {
+      const field =
+        node && node.querySelector
+          ? node.querySelector("textarea, input") || node
+          : node;
+      if (field && typeof field.addEventListener === "function") {
+        paintPhoneLinkCursor(field);
+        field.addEventListener("click", () => {
+          if (!field.readOnly) {
+            return;
+          }
+          const text = `${field.value || ""}`.trim();
+          if (!text) {
+            return;
+          }
+          copyPhoneLink(text);
+        });
+        field.addEventListener("input", () => {
+          const root = field.closest ? field.closest(".cbi-modal") || document : document;
+          const qr = root.querySelector("[data-forkop-home-qr='1']");
+          if (qr && typeof qr.paint === "function") {
+            qr.paint(field.value);
+          }
+        });
+      }
+      return node;
+    };
+    return rendered && typeof rendered.then === "function"
+      ? rendered.then((node) => wrapHomeLinkControl(wire(node)))
+      : wrapHomeLinkControl(wire(rendered));
+  };
+
+  o = section.taboption("settings", form.DummyValue, "_home_phone_qr", _("Phone QR"));
+  o.modalonly = true;
+  o.cfgvalue = function () {
+    return "";
+  };
+  o.write = function () {};
+  o.remove = function () {};
+  o.renderWidget = function (section_id) {
+    const box = E("div", { "data-forkop-home-qr": "1" });
+    const paint = (value) => {
+      box.innerHTML = "";
+      const link = `${value || ""}`.trim();
+      if (!link || !qrcode || typeof qrcode.svg !== "function") {
+        return;
+      }
+      const draw = (text) => qrcode.svg(text);
+      const withoutPqv = (text) => text
+        .replace(/([?&])pqv=[^&#]*/g, "")
+        .replace(/&&/g, "&")
+        .replace(/\?&/g, "?")
+        .replace(/[?&](#|$)/, "$1");
+      try {
+        box.innerHTML = draw(link);
+      } catch (_error) {
+        const shorter = withoutPqv(link);
+        if (shorter && shorter !== link) {
+          try {
+            box.innerHTML = draw(shorter);
+            box.appendChild(E("div", {}, _("The QR omits the post-quantum key. Use the phone link above for the full key.")));
+            return;
+          } catch (_again) {
+            /* the full link is still shown above the QR */
+          }
+        }
+        box.appendChild(E("div", {}, _("This link is too long for a QR code. Copy the phone link above.")));
+      }
+    };
+    box.paint = paint;
+    paint(uci.get(UCI_PACKAGE, section_id, "home_access_phone"));
+    return box;
+  };
+}
+
+function configureHomeAccessSection(sectionRef, options = {}) {
+  configureSectionSection(sectionRef, options);
+  sectionRef.sortable = false;
+  sectionRef.cfgsections = function () {
+    return homeAccessSectionIds(this);
+  };
+  sectionRef.handleAdd = function (_ev, name) {
+    const configName = this.uciconfig || this.map.config;
+    const sectionId = this.map.data.add(configName, "section", name);
+    const mapNode =
+      typeof this.getPreviousModalMap === "function"
+        ? this.getPreviousModalMap()
+        : null;
+    const prevMap = mapNode ? dom.findClassInstance(mapNode) : this.map;
+    if (prevMap) {
+      prevMap.addedSection = sectionId;
+    }
+    uci.set(UCI_PACKAGE, sectionId, "action", "home_access");
+    uci.set(UCI_PACKAGE, sectionId, "home_access_method", "3xui");
+    uci.set(UCI_PACKAGE, sectionId, "home_access_exit", "all");
+    uci.set(UCI_PACKAGE, sectionId, "home_access_domain", "home.lan");
+    return this.renderMoreOptionsModal(sectionId);
+  };
 }
 
 function getConfigListValues(section_id, key) {
@@ -13429,7 +14098,7 @@ function createSectionContent(section) {
       form.Flag,
       "xray_mux_xudp",
       _("XUDP"),
-      _("Carry UDP inside the same channel."),
+      _("Carry UDP inside the same channel. On Xray newer than 26.11.9, turning this off does not send UDP around Mux. Turn Mux off for separate UDP."),
     ),
     "xray",
   );
@@ -14427,6 +15096,9 @@ function configureSectionSection(sectionRef, options = {}) {
 const EntryPoint = {
   configureSectionSection,
   createSectionContent,
+  createHomeAccessSectionContent,
+  configureHomeAccessSection,
+  excludeHomeAccessSections,
   setActionProvidersAvailabilityLoader,
   cloneRoutingSection,
 };

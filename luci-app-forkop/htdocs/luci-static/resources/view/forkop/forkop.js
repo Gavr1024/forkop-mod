@@ -652,7 +652,27 @@ const EntryPoint = {
     section.configureSectionSection(rulesSection, {
       loadActionProvidersAvailability: loadUiCapabilities,
     });
+    section.excludeHomeAccessSections(rulesSection);
     section.createSectionContent(rulesSection);
+
+    const homeAccessSection = forkopMap.section(
+      form.GridSection,
+      "home_access",
+      _("Home access"),
+      _(
+        "The router holds a channel to the VPS. This is not a routing rule. Choose 3x-ui, sign in to the panel, and the router creates both connections. The phone link and its QR appear in the section. Works only with Xray.",
+      ),
+    );
+    configureGridSection(
+      homeAccessSection,
+      "home_access",
+      _("Home access"),
+      _("Add home access"),
+    );
+    section.configureHomeAccessSection(homeAccessSection, {
+      loadActionProvidersAvailability: loadUiCapabilities,
+    });
+    section.createHomeAccessSectionContent(homeAccessSection);
 
     const serverSection = forkopMap.section(
       form.GridSection,

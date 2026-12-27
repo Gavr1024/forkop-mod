@@ -1213,7 +1213,7 @@ async function withTimeout(promise, timeoutMs, operationName, timeoutMessage = _
 
 // src/constants.ts
 var FORKOP_UCI_PACKAGE = "forkop";
-var FORKOP_LUCI_APP_VERSION = "1.0.21";
+var FORKOP_LUCI_APP_VERSION = "1.0.22";
 var FORKOP_ACTION_PROVIDERS_AVAILABILITY_EVENT = "forkop:action-providers-availability";
 var FAKEIP_CHECK_DOMAIN = "fakeip.podkop.fyi";
 var IP_CHECK_DOMAIN = "ip.podkop.fyi";
@@ -2723,10 +2723,14 @@ function renderDefaultState({
     E(
       "div",
       {
-        class: "fkp_dashboard-page__outbound-section__traffic",
-        "data-section-traffic": section.sectionName
+        class: section.homeAccessStatus
+          ? "fkp_dashboard-page__outbound-section__traffic fkp-home-status-row"
+          : "fkp_dashboard-page__outbound-section__traffic",
+        "data-section-traffic": section.homeAccessStatus ? void 0 : section.sectionName
       },
-      formatSectionTraffic(store.get().sectionTraffic?.[section.sectionName])
+      section.homeAccessStatus ? E("span", {
+        class: `fkp-home-status fkp-home-status--${section.homeAccessStatus.tone || "bad"}`
+      }, section.homeAccessStatus.text || "") : formatSectionTraffic(store.get().sectionTraffic?.[section.sectionName])
     ),
     speedLimitCard(section.sectionName),
     ...(trafficOnly ? [] : [
@@ -4130,7 +4134,25 @@ function isConnectionAction(action) {
   );
 }
 function isDashboardAction(action) {
-  return isConnectionAction(action) || action === "byedpi" || action === "zapret" || action === "zapret2";
+  return isConnectionAction(action) || action === "byedpi" || action === "zapret" || action === "zapret2" || action === "home_access";
+}
+function homeAccessStatusView(state, known) {
+  if (!known) {
+    return { tone: "bad", text: _("Home access status is unavailable") };
+  }
+  if (state === "down") {
+    return { tone: "bad", text: _("Xray is not running") };
+  }
+  if (state === "bad") {
+    return { tone: "bad", text: _("The channel is not in the Xray config") };
+  }
+  if (state === "up") {
+    return { tone: "ok", text: _("Up") };
+  }
+  if (state === "wait") {
+    return { tone: "wait", text: _("Waiting for the VPS") };
+  }
+  return { tone: "bad", text: _("Home access status is unavailable") };
 }
 function hasSubscriptionSources(section) {
   return getSubscriptionSourceCount(section) > 0;
@@ -6242,6 +6264,23 @@ async function getDashboardSections(options = {}) {
   const stoppedEpoch = xrayStoppedEpoch;
   const configSections = hydrateConfigSections(await getConfigSections());
   await loadExclusionState();
+  const enabledHome = configSections.filter(
+    (section) => section.enabled !== "0" && section.action === "home_access"
+  );
+  let homeAccessByName = null;
+  if (enabledHome.length) {
+    const homeAccess = await callBaseMethod("get_home_access", [], "/usr/bin/forkop", { timeout: 4000 });
+    const rows = homeAccess.success && homeAccess.data && Array.isArray(homeAccess.data.sections) ? homeAccess.data.sections : null;
+    homeAccessByName = {};
+    if (rows) {
+      rows.forEach((row) => {
+        if (row && row.name)
+          homeAccessByName[row.name] = row;
+      });
+    } else {
+      homeAccessByName = null;
+    }
+  }
   const [clashProxies, xrayNodes, xrayStopped] = await Promise.all([
     getClashApiProxies(configSections),
     ForkopShellMethods.getXrayNodes?.() ?? Promise.resolve({ success: true, data: { nodes: {}, selected: {} } }),
@@ -6255,7 +6294,7 @@ async function getDashboardSections(options = {}) {
     configSections,
     xrayNodes.success ? xrayNodes.data : void 0
   );
-  if (!clashProxies.success && !Object.keys(mergedProxies).length) {
+  if (!clashProxies.success && !Object.keys(mergedProxies).length && !enabledHome.length) {
     return {
       success: false,
       data: []
@@ -6275,6 +6314,20 @@ async function getDashboardSections(options = {}) {
       const sectionName = section[".name"];
       const sectionAction = section.action;
       const proxyConfigType = getSectionProxyConfigType(section);
+      if (sectionAction === "home_access") {
+        const row = homeAccessByName ? homeAccessByName[sectionName] : null;
+        return {
+          withTagSelect: false,
+          code: sectionName,
+          sectionName,
+          displayName,
+          action: sectionAction,
+          proxyCore: "xray",
+          trafficOnly: true,
+          outbounds: [],
+          homeAccessStatus: homeAccessStatusView(row && row.state, homeAccessByName != null && !!row)
+        };
+      }
       if (sectionAction === "zapret" || sectionAction === "zapret2") {
         const outboundTag2 = getOutboundTagBySection(sectionName);
         const probed = Object.prototype.hasOwnProperty.call(probeDelays, outboundTag2);
@@ -9778,8 +9831,8 @@ async function renderSectionsWidget() {
       container.replaceChildren(renderedWidget);
     });
   }
-  const renderedWidgets = sectionsWidget.data.map(
-    (section) => renderSections({
+  function renderDashboardSection(section) {
+    return renderSections({
       loading: sectionsWidget.loading,
       failed: sectionsWidget.failed,
       section,
@@ -9830,8 +9883,24 @@ async function renderSectionsWidget() {
       onUpdateSubscription: (section2) => {
         void handleUpdateSubscription(section2);
       }
-    })
-  );
+    });
+  }
+  const chainSections = [];
+  const homeSections = [];
+  for (const section of sectionsWidget.data) {
+    if (section && section.action === "home_access")
+      homeSections.push(section);
+    else
+      chainSections.push(section);
+  }
+  const renderedWidgets = chainSections.map(renderDashboardSection);
+  if (homeSections.length) {
+    renderedWidgets.push(E("div", { class: "fkp_dashboard-page__home-access" }, [
+      E("div", { class: "fkp_dashboard-page__home-access__title" }, _("Home access")),
+      E("div", { class: "fkp_dashboard-page__home-access__note" }, _("Not part of the section order. The router holds a channel to the VPS.")),
+      ...homeSections.map(renderDashboardSection)
+    ]));
+  }
   return preserveScrollForPage(() => {
     container.replaceChildren(...renderedWidgets);
     updateSpeedLimitsInline(store.get().speedLimits);
@@ -10272,6 +10341,21 @@ var styles = `
 
 .fkp_dashboard-page__widgets-section__item__row__value {}
 
+.fkp_dashboard-page__home-access {
+    margin-top: 18px;
+}
+
+.fkp_dashboard-page__home-access__title {
+    color: var(--text-color-high);
+    font-weight: 700;
+    font-size: 1.05rem;
+}
+
+.fkp_dashboard-page__home-access__note {
+    color: var(--text-color-medium, #666);
+    margin-top: 2px;
+}
+
 .fkp_dashboard-page__outbound-section {
     margin-top: 10px;
     border: 2px var(--background-color-low, lightgray) solid;
@@ -10335,6 +10419,45 @@ var styles = `
     color: var(--text-color-medium, #666);
     font-size: 12px;
     line-height: 1.35;
+}
+
+.fkp-home-status-row {
+    margin: 6px 0 2px;
+}
+
+.fkp-home-status {
+    display: inline-block;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.fkp-home-status::before {
+    content: "";
+    display: inline-block;
+    width: 0.55em;
+    height: 0.55em;
+    margin-right: 0.45em;
+    vertical-align: -0.05em;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.fkp-home-status--ok {
+    color: var(--success-color-medium, #2e7d32);
+}
+
+.fkp-home-status--wait {
+    color: var(--warn-color-medium, #b26a00);
+}
+
+.fkp-home-status--bad {
+    color: var(--error-color-medium, #c62828);
 }
 
 .fkp_dashboard-page__speed-limit {
@@ -12935,6 +13058,8 @@ async function runSectionsCheck() {
   }
   const items = [];
   for (const section of sections.data) {
+    if (section && section.action === "home_access")
+      continue;
     async function getLatency() {
       const servers = section.outbounds.filter((outbound) => {
         const type = `${outbound.type || ""}`.toLowerCase();
@@ -13072,6 +13197,17 @@ async function runSectionsCheck() {
       key: section.displayName,
       value: latency
     });
+  }
+  if (!items.length) {
+    updateCheckStore({
+      order,
+      code,
+      title,
+      description: _("Checks passed"),
+      state: "success",
+      items: []
+    });
+    return;
   }
   const allGood = items.every((item) => item.state === "success");
   const atLeastOneGood = items.some((item) => item.state !== "error");

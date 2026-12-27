@@ -1,5 +1,6 @@
 #!/usr/bin/env ucode
 
+let fs = require("fs");
 let xray_constants = require("xray.constants");
 
 function as_string(value) {
@@ -208,6 +209,8 @@ function xhttp_extra_from_transport(transport) {
         if (length(keys(xmux)) > 0)
             extra.xmux = xmux;
     }
+    if (type(transport.__h2_params) == "object" && length(keys(transport.__h2_params)) > 0)
+        extra.h2Params = transport.__h2_params;
     return length(keys(extra)) > 0 ? extra : null;
 }
 
@@ -556,8 +559,11 @@ function normalize_stream_protocol(stream) {
 
 function flatten_vnext(settings, extra_user_fields) {
     settings = object_or_empty(settings);
-    if (as_string(settings.address || "") != "" && int_port(settings.port) > 0)
+    if (as_string(settings.address || "") != "" && int_port(settings.port) > 0) {
+        if (settings.vnext != null)
+            delete settings.vnext;
         return settings;
+    }
     let server = first_object(settings.vnext);
     if (as_string(server.address || "") == "")
         return settings;
@@ -576,8 +582,11 @@ function flatten_vnext(settings, extra_user_fields) {
 
 function flatten_servers(settings, extra_fields) {
     settings = object_or_empty(settings);
-    if (as_string(settings.address || "") != "" && int_port(settings.port) > 0)
+    if (as_string(settings.address || "") != "" && int_port(settings.port) > 0) {
+        if (settings.servers != null)
+            delete settings.servers;
         return settings;
+    }
     let server = first_object(settings.servers);
     if (as_string(server.address || "") == "")
         return settings;
@@ -955,10 +964,113 @@ function supported_ir(ir) {
     return convert_ir(ir, "probe") != null;
 }
 
+function version_component(value) {
+    value = as_string(value);
+    let digits = "";
+    for (let i = 0; i < length(value); i++) {
+        let ch = substr(value, i, 1);
+        if (match(ch, /^[0-9]$/) == null)
+            break;
+        digits = digits + ch;
+    }
+    if (digits == "")
+        return null;
+    return int(digits);
+}
+
+function xray_version_parts(text) {
+    let newline = index(as_string(text), "\n");
+    let line = trim(newline >= 0 ? substr(text, 0, newline) : text);
+    let fields = split(line, /[ \t]+/);
+    let version = "";
+    if (length(fields) >= 2 && lc(fields[0]) == "xray")
+        version = as_string(fields[1]);
+    else if (length(fields) > 0)
+        version = as_string(fields[length(fields) - 1]);
+    if (substr(version, 0, 1) == "v" || substr(version, 0, 1) == "V")
+        version = substr(version, 1);
+    let pieces = split(version, ".");
+    if (length(pieces) < 3)
+        return null;
+    let major = version_component(pieces[0]);
+    let minor = version_component(pieces[1]);
+    let patch = version_component(pieces[2]);
+    if (major == null || minor == null || patch == null)
+        return null;
+    return [ major, minor, patch ];
+}
+
+function xray_binary_version_text() {
+    let bin = xray_constants.XRAY_BIN;
+    let st = fs.stat(bin);
+    if (st == null || st.type != "file")
+        return "";
+    let pipe = fs.popen("'" + replace(bin, /'/g, "'\\''") + "' version", "r");
+    if (!pipe)
+        return "";
+    let data = pipe.read("all");
+    pipe.close();
+    return data == null ? "" : as_string(data);
+}
+
+function xray_stored_version_text() {
+    let stored = fs.readfile(xray_constants.XRAY_VERSION_STATE_FILE);
+    return trim(stored == null ? "" : stored);
+}
+
+// The binary that will run wins. The state file is only used when it cannot
+// report a version. One lookup per process, not one per outbound.
+let xray_version_cache = { ready: false, text: "" };
+
+function xray_version_text() {
+    if (xray_version_cache.ready)
+        return xray_version_cache.text;
+    let from_bin = xray_binary_version_text();
+    let text = xray_version_parts(from_bin) != null ? from_bin : xray_stored_version_text();
+    xray_version_cache.text = text;
+    xray_version_cache.ready = true;
+    return text;
+}
+
+// 26.11.9 still reads the top-level mux block. Newer cores ignore it.
+function xray_multiplex_in_settings() {
+    let parts = xray_version_parts(xray_version_text());
+    if (parts == null)
+        return false;
+    if (parts[0] != 26)
+        return parts[0] > 26;
+    if (parts[1] != 11)
+        return parts[1] > 11;
+    return parts[2] > 9;
+}
+
+function settings_multiplex(concurrency, spec) {
+    let multiplex = {
+        maxInnerConns: concurrency
+    };
+    spec = object_or_empty(spec);
+    if (spec.xudp == true) {
+        multiplex.xudpMaxInnerConns = concurrency;
+        let udp443 = lc(as_string(spec.udp443 || "reject"));
+        if (udp443 != "allow" && udp443 != "skip")
+            udp443 = "reject";
+        multiplex.xudpProxyUDP443 = udp443;
+    }
+    return multiplex;
+}
+
 function apply_xdrive_mux(outbound) {
     outbound = object_or_empty(outbound);
-    if (type(outbound.settings) == "object" && outbound.settings.flow != null)
+    if (type(outbound.settings) != "object")
+        outbound.settings = {};
+    if (outbound.settings.flow != null)
         delete outbound.settings.flow;
+    if (xray_multiplex_in_settings()) {
+        outbound.settings.multiplex = { maxInnerConns: 128 };
+        if (outbound.mux != null)
+            delete outbound.mux;
+        return outbound;
+    }
     outbound.mux = {
         enabled: true,
         concurrency: 128
@@ -988,6 +1100,15 @@ function apply_mux(outbound, spec) {
         concurrency = 8;
     if (concurrency > 128)
         concurrency = 128;
+    if (xray_multiplex_in_settings()) {
+        if (proto != "vless" && proto != "vmess")
+            return outbound;
+        outbound.settings = settings;
+        outbound.settings.multiplex = settings_multiplex(concurrency, spec);
+        if (outbound.mux != null)
+            delete outbound.mux;
+        return outbound;
+    }
     let mux = {
         enabled: true,
         concurrency: concurrency

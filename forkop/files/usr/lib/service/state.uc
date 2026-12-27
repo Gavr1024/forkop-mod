@@ -1517,6 +1517,14 @@ function append_sing_box_rule_signature_body(body, section, sections, settings) 
 
     let prefix = "rule." + name;
     body = signature_add_value(body, prefix + ".action", action);
+    if (action == "home_access") {
+        body = signature_add_value(body, prefix + ".home_access_link", option(section, "home_access_link", ""));
+        body = signature_add_value(body, prefix + ".home_access_domain", option(section, "home_access_domain", ""));
+        body = signature_add_value(body, prefix + ".home_access_exit", option(section, "home_access_exit", "all"));
+        body = signature_add_value(body, prefix + ".home_access_detour_enabled", bool_option_value(section, "home_access_detour_enabled", false));
+        if (bool_option(section, "home_access_detour_enabled", false))
+            body = signature_add_value(body, prefix + ".home_access_detour_section", option(section, "home_access_detour_section", ""));
+    }
 
     if (connections.is_connections_action(action)) {
         body = signature_add_value(body, prefix + ".proxy_core", signature_proxy_core(section, settings));

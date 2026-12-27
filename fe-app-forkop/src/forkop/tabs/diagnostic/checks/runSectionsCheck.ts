@@ -56,6 +56,10 @@ export async function runSectionsCheck() {
   const items: Array<IDiagnosticsChecksItem> = [];
 
   for (const section of sections.data) {
+    if (section && section.action === 'home_access') {
+      continue;
+    }
+
     async function getLatency(): Promise<{
       state: SectionCheckState;
       latency: string;
@@ -159,6 +163,18 @@ export async function runSectionsCheck() {
       key: section.displayName,
       value: latency,
     });
+  }
+
+  if (!items.length) {
+    updateCheckStore({
+      order,
+      code,
+      title,
+      description: _('Checks passed'),
+      state: 'success',
+      items: [],
+    });
+    return;
   }
 
   const allGood = items.every((item) => item.state === 'success');

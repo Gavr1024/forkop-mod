@@ -324,8 +324,22 @@ function uci_xray_section_count() {
     return count;
 }
 
+function uci_home_access_enabled() {
+    if (!uci_core.available())
+        return false;
+    for (let section in uci_core.section_objects("forkop", "section")) {
+        section = object_or_empty(section);
+        let enabled = section.enabled == null ? "1" : as_string(section.enabled);
+        if (enabled == "0")
+            continue;
+        if (as_string(section.action || "") == "home_access")
+            return true;
+    }
+    return false;
+}
+
 function xray_needed() {
-    return engine.is_xray_primary() || xray_section_count() > 0 || uci_xray_section_count() > 0;
+    return engine.is_xray_primary() || xray_section_count() > 0 || uci_xray_section_count() > 0 || uci_home_access_enabled();
 }
 
 function as_port(value) {
@@ -500,7 +514,13 @@ function ports_listening() {
         return false;
     if (!xray_needed())
         return false;
-    return configured_ports_listening();
+    let listening = configured_ports_listening();
+    if (listening)
+        return listening;
+    // Home access dials out. It does not open a local proxy port.
+    if (engine.is_xray_primary() || length(collect_listen_ports()) > 0 || !uci_home_access_enabled())
+        return false;
+    return process_detected();
 }
 
 function check_config(path) {
@@ -541,7 +561,7 @@ function ensure_asset_env() {
 }
 
 function init_config() {
-    if (uci_xray_section_count() == 0 && !engine.is_xray_primary()) {
+    if (uci_xray_section_count() == 0 && !engine.is_xray_primary() && !uci_home_access_enabled()) {
         write_empty_ports();
         return;
     }
@@ -1561,6 +1581,7 @@ function is_local_or_dns_dest(ip, port) {
     port = as_string(port);
     if (port == as_string(xray_constants.XRAY_TPROXY_PORT) ||
         port == as_string(xray_constants.XRAY_TPROXY_FAKEIP_PORT) ||
+        port == as_string(xray_constants.XRAY_HOME_TPROXY_PORT) ||
         port == as_string(xray_constants.XRAY_DNS_REDIR_PORT))
         return false;
     if (ip == "" || ip == "127.0.0.1" || ip == "::1" || ip == "0.0.0.0")
@@ -1625,6 +1646,7 @@ function conntrack_is_forkop(line) {
         return true;
     return first_local_dport(line, xray_constants.XRAY_TPROXY_PORT) ||
         first_local_dport(line, xray_constants.XRAY_TPROXY_FAKEIP_PORT) ||
+        first_local_dport(line, xray_constants.XRAY_HOME_TPROXY_PORT) ||
         first_local_dport(line, xray_constants.XRAY_DNS_REDIR_PORT);
 }
 
@@ -1761,7 +1783,7 @@ function conntrack_filter_script() {
         "{",
         "  gsub(/\\t/, \" \")",
         "  keep = 0",
-        "  if (index($0, \"dport=1602\") > 0 || index($0, \"dport=1605\") > 0 || index($0, \"dport=1603\") > 0)",
+        "  if (index($0, \"dport=1602\") > 0 || index($0, \"dport=1605\") > 0 || index($0, \"dport=1606\") > 0 || index($0, \"dport=1603\") > 0)",
         "    keep = 1",
         "  if (index($0, \"dst=198.18.\") > 0 || index($0, \"dst=198.19.\") > 0 || index($0, \"dst=2001:2:\") > 0)",
         "    keep = 1",
@@ -3270,6 +3292,77 @@ function urltest_worker() {
     return 0;
 }
 
+function home_access_rule_inbound(rule, tag) {
+    for (let item in array_or_empty(object_or_empty(rule).inboundTag))
+        if (as_string(item) == tag)
+            return true;
+    return false;
+}
+
+function home_access_reverse_outbound(config, domain) {
+    if (domain == "")
+        return null;
+    for (let outbound in array_or_empty(object_or_empty(config).outbounds)) {
+        outbound = object_or_empty(outbound);
+        let reverse = object_or_empty(object_or_empty(outbound.settings).reverse);
+        if (as_string(reverse.tag || "") == domain)
+            return outbound;
+    }
+    return null;
+}
+
+function home_access_status_json() {
+    let running = process_running();
+    let by_tag = {};
+    if (running) {
+        let parsed = parse_json_object(xray_api_output("statsquery"));
+        by_tag = outbound_traffic_map(parsed);
+    }
+    let config = parse_json_object(read_file(xray_constants.XRAY_CONFIG));
+    let rules = array_or_empty(object_or_empty(config.routing).rules);
+    let rows = [];
+    if (uci_core.available()) {
+        for (let section in uci_core.section_objects("forkop", "section")) {
+            section = object_or_empty(section);
+            let enabled = section.enabled == null ? "1" : as_string(section.enabled);
+            if (enabled == "0")
+                continue;
+            if (as_string(section.action || "") != "home_access")
+                continue;
+            let name = as_string(section[".name"] || "");
+            let domain = trim(as_string(section.home_access_domain || ""));
+            let exit_mode = lc(trim(as_string(section.home_access_exit || "all"))) == "all" ? "all" : "lan";
+            let outbound = home_access_reverse_outbound(config, domain);
+            let tunnel_tag = outbound == null ? "" : as_string(outbound.tag || "");
+            let routed = false;
+            if (domain != "") {
+                for (let rule in rules) {
+                    rule = object_or_empty(rule);
+                    if (home_access_rule_inbound(rule, domain))
+                        routed = true;
+                }
+            }
+            let state = "bad";
+            if (!running)
+                state = "down";
+            else if (tunnel_tag != "" && routed) {
+                let item = object_or_empty(by_tag[tunnel_tag]);
+                let bytes = int(item.uplink || 0) + int(item.downlink || 0);
+                state = bytes > 0 ? "up" : "wait";
+            }
+            push(rows, {
+                name: name,
+                domain: domain,
+                exit: exit_mode,
+                state: state,
+                tunnel: tunnel_tag
+            });
+        }
+    }
+    write_json({ success: true, sections: rows });
+    return 0;
+}
+
 function show_version() {
     print(xray_version(), "\n");
     return 0;
@@ -3328,6 +3421,8 @@ else if (mode == "set-section-outbounds")
     exit(set_section_outbounds_json(ARGV[1] || "", ARGV[2] || ""));
 else if (mode == "stopped-outbounds")
     exit(stopped_outbounds_json());
+else if (mode == "home-access")
+    exit(home_access_status_json());
 else if (mode == "close-connection")
     exit(close_connection_json(ARGV[1] || ""));
 else if (mode == "close-all-connections")

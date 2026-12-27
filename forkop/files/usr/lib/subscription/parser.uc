@@ -111,6 +111,19 @@ function xhttp_object_arg(value) {
     }
 }
 
+function xhttp_h2_params(value) {
+    let parsed = type(value) == "object" ? value : xhttp_object_arg(value);
+    if (type(parsed) != "object" || length(keys(parsed)) == 0)
+        return null;
+    try {
+        let copy = json(sprintf("%J", parsed));
+        return type(copy) == "object" && length(keys(copy)) > 0 ? copy : null;
+    }
+    catch (e) {
+        return null;
+    }
+}
+
 function xhttp_copy_known_settings(target, source) {
     if (type(source) != "object")
         return;
@@ -126,7 +139,9 @@ function xhttp_copy_known_settings(target, source) {
         "sc_min_posts_interval_ms",
         "scStreamUpServerSecs",
         "sc_stream_up_server_secs",
-        "xmux"
+        "xmux",
+        "h2Params",
+        "h2_params"
     ]) {
         if (xhttp_value_present(source[key]))
             target[key] = source[key];
@@ -684,6 +699,9 @@ function add_transport(url) {
         let xmux = xhttp_normalize_xmux(xhttp_setting_value(query, extra_settings, "xmux", "xmux"));
         if (xmux)
             result.xmux = xmux;
+        let h2_params = xhttp_h2_params(xhttp_setting_value(query, extra_settings, "h2Params", "h2_params"));
+        if (h2_params != null)
+            result.__h2_params = h2_params;
         return result;
     }
 
@@ -2275,6 +2293,9 @@ function xray_transport_from_stream(stream) {
         let xmux = xhttp_normalize_xmux(xhttp_setting_value(settings, extra_settings, "xmux", "xmux"));
         if (xmux)
             result.xmux = xmux;
+        let h2_params = xhttp_h2_params(xhttp_setting_value(settings, extra_settings, "h2Params", "h2_params"));
+        if (h2_params != null)
+            result.__h2_params = h2_params;
         return result;
     }
 

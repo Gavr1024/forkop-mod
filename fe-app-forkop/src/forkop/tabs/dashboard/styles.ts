@@ -117,6 +117,21 @@ export const styles = `
 
 .fkp_dashboard-page__widgets-section__item__row__value {}
 
+.fkp_dashboard-page__home-access {
+    margin-top: 18px;
+}
+
+.fkp_dashboard-page__home-access__title {
+    color: var(--text-color-high);
+    font-weight: 700;
+    font-size: 1.05rem;
+}
+
+.fkp_dashboard-page__home-access__note {
+    color: var(--text-color-medium, #666);
+    margin-top: 2px;
+}
+
 .fkp_dashboard-page__outbound-section {
     margin-top: 10px;
     border: 2px var(--background-color-low, lightgray) solid;

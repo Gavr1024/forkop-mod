@@ -1899,10 +1899,8 @@ function singbox_sidecar_outbound() {
         protocol: "socks",
         tag: xray_constants.SINGBOX_SIDECAR_TAG,
         settings: {
-            servers: [{
-                address: xray_constants.SINGBOX_SIDECAR_LISTEN,
-                port: xray_constants.SINGBOX_SIDECAR_PORT
-            }]
+            address: xray_constants.SINGBOX_SIDECAR_LISTEN,
+            port: xray_constants.SINGBOX_SIDECAR_PORT
         },
         streamSettings: {
             sockopt: xray_outbound.sockopt()
@@ -2706,10 +2704,8 @@ function ensure_singbox_fullroute_outbound(config, spec) {
         protocol: "socks",
         tag: spec.outbound_tag,
         settings: {
-            servers: [{
-                address: "127.0.0.1",
-                port: spec.port
-            }]
+            address: "127.0.0.1",
+            port: spec.port
         },
         streamSettings: {
             sockopt: xray_outbound.sockopt()
@@ -3811,6 +3807,15 @@ function apply_output_interface(config) {
         if (lc(as_string(outbound.protocol || "")) == "blackhole" ||
             lc(as_string(outbound.protocol || "")) == "loopback")
             continue;
+        if (index(as_string(outbound.tag || ""), "home-exit-") == 0)
+            continue;
+        // dialerProxy already hands the socket to another outbound. Pinning the
+        // modem here is wrong: that hop, not this socket, leaves the router.
+        if (trim(as_string(object_or_empty(object_or_empty(outbound.streamSettings).sockopt).dialerProxy || "")) != "") {
+            if (type(outbound.streamSettings) == "object" && type(outbound.streamSettings.sockopt) == "object")
+                delete outbound.streamSettings.sockopt.interface;
+            continue;
+        }
         if (outbound_is_local_socks(outbound)) {
             // Same as sing-box dialing Xray: keep the outbound mark, but do not
             // bind the modem. The mark does not pull a 127.0.0.1 dial outside.
@@ -4007,6 +4012,474 @@ function apply_config_egress_marks(config, nodes_map) {
     }
 }
 
+function home_access_sections() {
+    let result = [];
+    if (!uci_core.available())
+        return result;
+    for (let section in uci_core.section_objects("forkop", "section")) {
+        section = object_or_empty(section);
+        let enabled = section.enabled == null ? "1" : as_string(section.enabled);
+        if (enabled == "0")
+            continue;
+        if (as_string(section.action || "") != "home_access")
+            continue;
+        push(result, section);
+    }
+    return result;
+}
+
+function home_access_domain_text(section) {
+    return trim(option(section, "home_access_domain", ""));
+}
+
+function home_access_domain_ok(value) {
+    value = trim(as_string(value));
+    if (value == "" || length(value) > 253 || index(value, "..") >= 0)
+        return false;
+    let labels = split(value, ".");
+    if (length(labels) < 1)
+        return false;
+    for (let label in labels) {
+        let n = length(label);
+        if (n < 1 || n > 63)
+            return false;
+        if (substr(label, 0, 1) == "-" || substr(label, n - 1, 1) == "-")
+            return false;
+        if (match(label, /^[A-Za-z0-9-]+$/) == null)
+            return false;
+    }
+    return true;
+}
+
+function home_access_link_raw(section) {
+    return trim(option(section, "home_access_link", ""));
+}
+
+function home_access_exit_mode(section) {
+    return lc(trim(option(section, "home_access_exit", "all"))) == "all" ? "all" : "lan";
+}
+
+function home_access_private_ranges() {
+    return [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "fc00::/7",
+        "fe80::/10"
+    ];
+}
+
+function home_tunnel_sockopt() {
+    let sock = xray_outbound.sockopt();
+    let primary = false;
+    try {
+        primary = engine.is_xray_primary();
+    }
+    catch (e) {
+        primary = false;
+    }
+    sock.domainStrategy = primary ? "AsIs" : xray_dial_strategy();
+    return sock;
+}
+
+// Reality defaults to stream-one. The reverse dial that comes up through
+// dialerProxy uses stream-up and this xmux. extra wins over a top-level
+// xmux, so the values have to live there. Applied to every home xhttp
+// tunnel, so an old link with mode=auto is corrected too.
+function apply_home_reverse_xhttp(outbound) {
+    outbound = object_or_empty(outbound);
+    let stream = object_or_empty(outbound.streamSettings);
+    if (lc(as_string(stream.network || "")) != "xhttp")
+        return;
+    if (type(stream.xhttpSettings) != "object")
+        stream.xhttpSettings = {};
+    stream.xhttpSettings.mode = "stream-up";
+    if (type(stream.xhttpSettings.extra) != "object")
+        stream.xhttpSettings.extra = {};
+    stream.xhttpSettings.extra.xmux = {
+        maxConnections: 3,
+        cMaxReuseTimes: 0,
+        hMaxRequestTimes: "600-900",
+        hMaxReusableSecs: "1800-3000",
+        hKeepAlivePeriod: 0
+    };
+    outbound.streamSettings = stream;
+}
+
+function home_detour_target(section) {
+    if (!bool_option(section, "home_access_detour_enabled", false))
+        return "";
+    return trim(option(section, "home_access_detour_section", ""));
+}
+
+function apply_home_tunnel_detour(config, taken, section, tunnel_tag, xray_sections, connection_sections, cascade) {
+    let name = as_string(section[".name"] || "");
+    let target = home_detour_target(section);
+    if (target == "") {
+        if (bool_option(section, "home_access_detour_enabled", false))
+            warn("xray: home access '" + name + "' cascade is on but no section is selected; dialing directly\n");
+        return;
+    }
+    if (target == name)
+        generate_fail("home access cascade for '" + name + "' cannot point to itself");
+
+    let via_tag = "";
+    let xray_index = section_index_by_name(xray_sections, target);
+    if (xray_index >= 0) {
+        let rule = target_inbound_rule(config, xray_constants.inbound_tag(target));
+        if (type(rule) == "object" && as_string(rule.outboundTag || "") != "")
+            via_tag = as_string(rule.outboundTag);
+        else if (type(rule) == "object" && as_string(rule.balancerTag || "") != "") {
+            // A balancer has no outbound tag, and dialerProxy cannot name a
+            // balancer. The shared SOCKS inbound sniffs TLS, so a Reality
+            // reverse handshake is treated as a site visit and never comes up.
+            // Loopback injects the same socket into the balancer without sniffing.
+            via_tag = ensure_balancer_loopback(config, target);
+        }
+        else {
+            let port = xray_constants.XRAY_SOCKS_PORT_BASE + xray_index;
+            via_tag = add_via_socks(config, taken, target, port);
+        }
+    } else {
+        let conn_index = section_index_by_name(connection_sections, target);
+        if (conn_index < 0)
+            generate_fail("home access cascade target '" + target + "' was not found");
+        let port = xray_constants.XRAY_CASCADE_PORT_BASE + conn_index;
+        cascade[target] = port;
+        via_tag = add_via_socks(config, taken, "home-" + target, port);
+    }
+    if (via_tag == "")
+        generate_fail("home access cascade target '" + target + "' has no usable outbound");
+    let outbound = outbound_by_tag(config, tunnel_tag);
+    if (type(outbound) != "object")
+        generate_fail("home access cascade for '" + name + "' has no outbound");
+    xray_outbound.apply_dialer_proxy(outbound, via_tag);
+    // A reverse dial that comes up keeps only dialerProxy. mark and
+    // domainStrategy stay on the hop that actually opens the socket.
+    outbound.streamSettings.sockopt = { dialerProxy: via_tag };
+}
+
+function mark_value(raw) {
+    raw = lc(trim(as_string(raw)));
+    if (substr(raw, 0, 2) != "0x")
+        return int(raw);
+    let hex = substr(raw, 2);
+    let digits = "0123456789abcdef";
+    let value = 0;
+    for (let i = 0; i < length(hex); i++) {
+        let pos = index(digits, substr(hex, i, 1));
+        if (pos < 0)
+            return 0;
+        value = value * 16 + pos;
+    }
+    return value;
+}
+
+function home_tproxy_mark() {
+    // Not the FakeIP mark and not the outbound mark. Those two are already
+    // claimed by tproxy and by "do not capture this socket". A third mark lets
+    // the output NAT chain redirect only the phone's internet dial into the
+    // home inbound. LAN traffic never carries it.
+    return 128;
+}
+
+function home_exit_outbound(tag, exit_mode, mark) {
+    let rule = { action: "allow" };
+    if (exit_mode == "lan")
+        rule.ip = home_access_private_ranges();
+    let rules = [ rule ];
+    // Xray 26.11 reads finalRules. Newer builds renamed it to firewall and ignore an unknown name.
+    // LAN uses the outbound mark so neither redirect nor tproxy takes it.
+    // Internet uses the home divert mark. nft redirects that socket to the
+    // home inbound, which sniffs the name and then chooses the section or direct.
+    return {
+        protocol: "freedom",
+        tag: tag,
+        settings: {
+            firewall: rules,
+            finalRules: rules
+        },
+        streamSettings: {
+            sockopt: { mark: int(mark) }
+        }
+    };
+}
+
+function home_sniff_tags() {
+    return [
+        xray_constants.XRAY_HOME_TPROXY_TAG,
+        xray_constants.XRAY_HOME_TPROXY6_TAG
+    ];
+}
+
+function home_sniff_inbound(tag, listen) {
+    // NAT redirect, not tproxy. followRedirect reads the address the phone
+    // actually dialed. routeOnly keeps that address for the dial: a section
+    // proxy connects to it, and a site in no section leaves with it.
+    return {
+        tag: as_string(tag),
+        listen: as_string(listen),
+        port: xray_constants.XRAY_HOME_TPROXY_PORT,
+        protocol: "dokodemo-door",
+        settings: {
+            network: "tcp,udp",
+            followRedirect: true
+        },
+        sniffing: {
+            enabled: true,
+            destOverride: [ "fakedns", "http", "tls", "quic" ],
+            metadataOnly: false,
+            routeOnly: true
+        }
+    };
+}
+
+function home_rule_is_catch_all(rule) {
+    return rule.domain == null && rule.ip == null && rule.port == null &&
+        rule.protocol == null && rule.network == null && rule.source == null;
+}
+
+function home_rule_is_fakeip_sink(rule) {
+    if (as_string(rule.outboundTag || "") != xray_constants.BLACKHOLE_TAG || rule.domain != null)
+        return false;
+    let ips = rule.ip;
+    if (type(ips) != "array" || length(ips) == 0)
+        return false;
+    let fake = {};
+    fake[xray_constants.FAKEIP_INET4_RANGE] = true;
+    fake[xray_constants.FAKEIP_INET6_RANGE] = true;
+    fake[xray_constants.FAKEIP_INET6_ISSUED] = true;
+    for (let ip in ips)
+        if (!fake[as_string(ip)])
+            return false;
+    return true;
+}
+
+function home_rule_is_device_wide(rule) {
+    return rule.source != null && rule.domain == null && rule.ip == null &&
+        rule.port == null && rule.sourcePort == null && rule.protocol == null &&
+        rule.network == null && rule.user == null;
+}
+
+function home_rule_match_key(rule) {
+    return sprintf("%J", {
+        domain: rule.domain,
+        ip: rule.ip,
+        port: rule.port,
+        network: rule.network,
+        protocol: rule.protocol
+    });
+}
+
+// Phone packets come back from the kernel on the home TPROXY port, not on the
+// LAN port. Copy the section matches. The final rule is a direct outbound
+// with the outbound mark, so a site in no section leaves instead of being
+// closed by the shared fallback.
+function ensure_home_sniff_plane(config, taken) {
+    let tag = xray_constants.XRAY_HOME_TPROXY_TAG;
+    for (let inbound in array_or_empty(config.inbounds))
+        if (type(inbound) == "object" && as_string(inbound.tag) == tag)
+            return;
+    push(config.inbounds, home_sniff_inbound(tag, "0.0.0.0"));
+    push(config.inbounds, home_sniff_inbound(xray_constants.XRAY_HOME_TPROXY6_TAG, "::"));
+    let direct_tag = unique_tag("home-exit-direct", taken);
+    taken[direct_tag] = true;
+    push(config.outbounds, home_exit_outbound(direct_tag, "all", xray_constants.OUTBOUND_MARK));
+    let copies = [];
+    let seen_open = {};
+    let seen_copied = {};
+    let tproxy_tags = {};
+    for (let tag in tproxy_inbound_tags())
+        tproxy_tags[as_string(tag)] = true;
+    let pending = [];
+    for (let rule in array_or_empty(config.routing.rules)) {
+        if (type(rule) != "object" || as_string(rule.type || "") != "field")
+            continue;
+        let hits = false;
+        let tags = rule.inboundTag;
+        if (type(tags) != "array")
+            tags = tags == null || as_string(tags) == "" ? [] : [ as_string(tags) ];
+        for (let tag in tags)
+            if (tproxy_tags[as_string(tag)])
+                hits = true;
+        if (!hits || home_rule_is_catch_all(rule) || home_rule_is_fakeip_sink(rule) ||
+            home_rule_is_device_wide(rule))
+            continue;
+        let sourced = rule.source != null;
+        let key = home_rule_match_key(rule);
+        if (!sourced)
+            seen_open[key] = true;
+        push(pending, { rule: rule, sourced: sourced, key: key });
+    }
+    for (let item in pending) {
+        // A device exception repeats a rule that already applies to everyone.
+        // The phone is not that device, so the general rule wins. A section
+        // that exists only for listed devices has no general rule: the phone
+        // follows the first of those.
+        if (item.sourced && (seen_open[item.key] || seen_copied[item.key]))
+            continue;
+        let copy = null;
+        try {
+            copy = json(sprintf("%J", item.rule));
+        }
+        catch (e) {
+            copy = null;
+        }
+        if (type(copy) != "object")
+            continue;
+        if (copy.source != null)
+            delete copy.source;
+        copy.inboundTag = home_sniff_tags();
+        push(copies, copy);
+        seen_copied[item.key] = true;
+    }
+    for (let copy in copies)
+        push(config.routing.rules, copy);
+    push(config.routing.rules, {
+        type: "field",
+        inboundTag: home_sniff_tags(),
+        outboundTag: direct_tag
+    });
+}
+
+// Phone traffic arrives on the VLESS reverse tag. It must not match LAN rules.
+function apply_home_access(config, taken, nodes_map, xray_sections, connection_sections, cascade) {
+    let seen_domain = {};
+    let added = false;
+    for (let section in home_access_sections()) {
+        let name = as_string(section[".name"] || "");
+        let domain = home_access_domain_text(section);
+        let link = home_access_link_raw(section);
+        if (name == "")
+            continue;
+        if (!home_access_domain_ok(domain)) {
+            warn("xray: home access '" + name + "' has an invalid channel name\n");
+            continue;
+        }
+        let domain_key = lc(domain);
+        if (seen_domain[domain_key]) {
+            warn("xray: home access '" + name + "' repeats channel '" + domain + "'; skipped\n");
+            continue;
+        }
+        if (taken[domain]) {
+            warn("xray: home access '" + name + "' channel '" + domain + "' is already used as a tag\n");
+            continue;
+        }
+        let tunnel_preview = unique_tag("home-" + name, taken);
+        if (tunnel_preview == domain) {
+            warn("xray: home access '" + name + "' channel '" + domain + "' collides with its own outbound tag\n");
+            continue;
+        }
+        if (lc(substr(link, 0, 8)) != "vless://") {
+            warn("xray: home access '" + name + "' needs a vless:// link\n");
+            continue;
+        }
+        let prepared = prepare_share_link(link);
+        let ir = parser.parse_share_link(prepared);
+        if (type(ir) != "object")
+            ir = parser.parse_share_link(link);
+        if (type(ir) != "object" || lc(as_string(ir.type || "")) != "vless") {
+            warn("xray: home access '" + name + "' link could not be read\n");
+            continue;
+        }
+        let tunnel_tag = add_converted(config, taken, ir, "home-" + name, null, domain, null);
+        if (tunnel_tag == "") {
+            warn("xray: home access '" + name + "' link is not a TLS or Reality VLESS outbound\n");
+            continue;
+        }
+        let outbound = outbound_by_tag(config, tunnel_tag);
+        if (type(outbound) != "object")
+            continue;
+        outbound.settings = object_or_empty(outbound.settings);
+        outbound.settings.reverse = { tag: domain };
+        if (outbound.mux != null)
+            delete outbound.mux;
+        if (outbound.settings.multiplex != null)
+            delete outbound.settings.multiplex;
+        outbound.streamSettings = object_or_empty(outbound.streamSettings);
+        outbound.streamSettings.sockopt = home_tunnel_sockopt();
+        apply_home_tunnel_detour(config, taken, section, tunnel_tag, xray_sections, connection_sections, cascade);
+        apply_home_reverse_xhttp(outbound);
+        let exit_mode = home_access_exit_mode(section);
+        let lan_tag = unique_tag("home-exit-" + name, taken);
+        taken[lan_tag] = true;
+        push(config.outbounds, home_exit_outbound(lan_tag, "lan", xray_constants.OUTBOUND_MARK));
+        let net_tag = "";
+        if (exit_mode == "all") {
+            net_tag = unique_tag("home-exit-" + name + "-net", taken);
+            taken[net_tag] = true;
+            // Every internet address is marked for tproxy. A real IP still has
+            // to be sniffed, or a section site dialed by address never matches.
+            push(config.outbounds, home_exit_outbound(net_tag, "all", home_tproxy_mark()));
+        }
+        taken[domain] = true;
+        seen_domain[domain_key] = true;
+        if (exit_mode == "lan") {
+            prepend_routing_rule(config, {
+                type: "field",
+                inboundTag: [ domain ],
+                outboundTag: xray_constants.BLACKHOLE_TAG
+            });
+            prepend_routing_rule(config, {
+                type: "field",
+                inboundTag: [ domain ],
+                ip: home_access_private_ranges(),
+                outboundTag: lan_tag
+            });
+        }
+        else {
+            prepend_routing_rule(config, {
+                type: "field",
+                inboundTag: [ domain ],
+                outboundTag: net_tag
+            });
+            // Plain DNS from the phone must be answered here. A freedom dial
+            // on port 53 leaves through the provider and comes back NXDOMAIN
+            // for names the section would have given a FakeIP on Wi-Fi.
+            let dns_tag = "";
+            if (outbound_by_tag(config, xray_constants.XRAY_DNS_OUTBOUND_TAG) != null)
+                dns_tag = xray_constants.XRAY_DNS_OUTBOUND_TAG;
+            if (dns_tag != "")
+                prepend_routing_rule(config, {
+                    type: "field",
+                    inboundTag: [ domain ],
+                    network: "tcp,udp",
+                    port: "53",
+                    outboundTag: dns_tag
+                });
+            prepend_routing_rule(config, {
+                type: "field",
+                inboundTag: [ domain ],
+                ip: home_access_private_ranges(),
+                outboundTag: lan_tag
+            });
+            let xray_plane = false;
+            try {
+                xray_plane = engine.is_xray_primary();
+            }
+            catch (e) {
+                xray_plane = false;
+            }
+            if (xray_plane)
+                ensure_home_sniff_plane(config, taken);
+        }
+        if (type(nodes_map) == "object") {
+            nodes_map[name] = [{
+                tag: tunnel_tag,
+                name: domain,
+                kind: "home",
+                protocol: "vless",
+                network: "",
+                security: "",
+                source: "home"
+            }];
+        }
+        added = true;
+    }
+    return added;
+}
+
 function generate_config(output_path, ports_path) {
     output_path = as_string(output_path || xray_constants.XRAY_CONFIG);
     ports_path = as_string(ports_path || xray_constants.XRAY_PORTS_FILE);
@@ -4052,6 +4525,12 @@ function generate_config(output_path, ports_path) {
     if (engine.is_xray_primary())
         apply_output_interface(config);
     if (engine.is_xray_primary())
+        apply_stats_api(config);
+
+    let home_added = apply_home_access(config, taken, nodes_map, sections, connection_sections, cascade);
+    if (home_added && engine.is_xray_primary())
+        apply_output_interface(config);
+    if (home_added && !engine.is_xray_primary())
         apply_stats_api(config);
 
     sanitize_generated_config(config);

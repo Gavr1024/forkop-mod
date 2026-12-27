@@ -620,6 +620,7 @@ function actionLabel(action) {
   if (action === "bypass") return _("Direct");
   if (action === "block" || action === "reject") return _("Block");
   if (action === "dns") return _("DNS");
+  if (action === "home_access") return "3x-ui";
   return action || "—";
 }
 

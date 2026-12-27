@@ -1844,10 +1844,12 @@ function mixed_proxy_enabled_action(action) {
 }
 
 function add_mixed_proxy_for_section(config, section, service_address) {
+    let action = option(section, "action", "");
+    if (action == "home_access")
+        return;
     if (!bool_option(section, "mixed_proxy_enabled", false))
         return;
 
-    let action = option(section, "action", "");
     if (!mixed_proxy_enabled_action(action))
         runtime_generate_unsupported("mixed proxy inbound is not supported for action " + action);
 
@@ -5446,6 +5448,200 @@ function strip_redirect_inbound_network(config) {
     }
 }
 
+function home_exit_all(sections) {
+    for (let section in array_or_empty(sections)) {
+        if (option(section, "action", "") != "home_access")
+            continue;
+        if (lc(trim(option(section, "home_access_exit", "all"))) == "all")
+            return true;
+    }
+    return false;
+}
+
+function home_collect_matchers(rule, into) {
+    if (type(rule) != "object")
+        return;
+    if (as_string(rule.type) == "logical" && type(rule.rules) == "array") {
+        for (let item in rule.rules)
+            home_collect_matchers(item, into);
+        return;
+    }
+    for (let key in [ "domain", "domain_suffix", "domain_keyword", "domain_regex", "rule_set", "ip_cidr", "port", "port_range", "network", "protocol" ])
+        if (rule[key] != null)
+            into[key] = rule[key];
+}
+
+function home_rule_sourced(rule) {
+    if (type(rule) != "object")
+        return false;
+    if (rule.source_ip_cidr != null)
+        return true;
+    if (as_string(rule.type) == "logical" && type(rule.rules) == "array") {
+        for (let item in rule.rules)
+            if (home_rule_sourced(item))
+                return true;
+    }
+    return false;
+}
+
+function home_mentions_tproxy(rule) {
+    if (type(rule) != "object")
+        return false;
+    let tags = rule.inbound;
+    if (type(tags) != "array")
+        tags = tags == null || as_string(tags) == "" ? [] : [ as_string(tags) ];
+    for (let tag in tags) {
+        tag = as_string(tag);
+        if (tag == runtime_constants.TPROXY_INBOUND_TAG || tag == runtime_constants.TPROXY_INBOUND6_TAG)
+            return true;
+    }
+    if (as_string(rule.type) == "logical" && type(rule.rules) == "array") {
+        for (let item in rule.rules)
+            if (home_mentions_tproxy(item))
+                return true;
+    }
+    return false;
+}
+
+function home_only_source(rule) {
+    if (type(rule) != "object" || rule.source_ip_cidr == null)
+        return false;
+    let matchers = {};
+    home_collect_matchers(rule, matchers);
+    return length(keys(matchers)) == 0 && rule.inbound == null;
+}
+
+function home_rewrite_inbound(rule, inbound) {
+    if (type(rule) != "object")
+        return;
+    if (rule.inbound != null)
+        rule.inbound = inbound;
+    delete rule.source_ip_cidr;
+    if (as_string(rule.type) == "logical" && type(rule.rules) == "array") {
+        let kept = [];
+        for (let item in rule.rules) {
+            if (home_only_source(item))
+                continue;
+            home_rewrite_inbound(item, inbound);
+            push(kept, item);
+        }
+        rule.rules = kept;
+    }
+}
+
+function home_is_fakeip_sink(rule) {
+    if (as_string(rule.action) != "reject")
+        return false;
+    let matchers = {};
+    home_collect_matchers(rule, matchers);
+    if (length(keys(matchers)) != 1 || matchers.ip_cidr == null)
+        return false;
+    let ips = type(matchers.ip_cidr) == "array" ? matchers.ip_cidr : [ matchers.ip_cidr ];
+    if (length(ips) == 0)
+        return false;
+    let fake = {};
+    fake[runtime_constants.FAKEIP_INET4_RANGE] = true;
+    fake[runtime_constants.FAKEIP_INET6_RANGE] = true;
+    for (let ip in ips)
+        if (!fake[as_string(ip)])
+            return false;
+    return true;
+}
+
+function home_clone(value) {
+    try {
+        return json(sprintf("%J", value));
+    }
+    catch (e) {
+        return null;
+    }
+}
+
+// sing-box binds "::" as a dual-stack socket, so it already owns 0.0.0.0 on
+// that port. A second IPv4 inbound fails with "address already in use" and
+// the whole process exits. One listener covers both families. A router with
+// IPv6 switched off cannot bind "::", so it listens on IPv4 only.
+function home_phone_listen() {
+    let disabled = fs.readfile("/proc/sys/net/ipv6/conf/all/disable_ipv6");
+    disabled = trim(disabled == null ? "" : disabled);
+    if (disabled != "1" && fs.stat("/proc/net/if_inet6") != null)
+        return { tag: runtime_constants.HOME_TPROXY_INBOUND_TAG, listen: "::" };
+    return { tag: runtime_constants.HOME_TPROXY_INBOUND_TAG, listen: "0.0.0.0" };
+}
+
+// The phone is not a LAN device. Copy the section matches onto the home
+// inbound and drop the device address. A rule that takes every packet from
+// one device stays on Wi-Fi, because without that address it would hide the
+// sections below it.
+function add_home_phone_plane(config, sections) {
+    if (engine.is_xray_primary() || !home_exit_all(sections))
+        return;
+    let chosen = home_phone_listen();
+    let tags = [ chosen.tag ];
+    push(config.inbounds, {
+        type: "redirect",
+        tag: chosen.tag,
+        listen: chosen.listen,
+        listen_port: runtime_constants.HOME_TPROXY_PORT
+    });
+    let sniffed = false;
+    for (let rule in array_or_empty(config.route.rules)) {
+        if (type(rule) != "object" || as_string(rule.action) != "sniff")
+            continue;
+        if (rule.inbound == null || as_string(rule.inbound) == "") {
+            sniffed = true;
+            break;
+        }
+        if (type(rule.inbound) != "array")
+            rule.inbound = [ as_string(rule.inbound) ];
+        for (let tag in tags)
+            push(rule.inbound, tag);
+        sniffed = true;
+        break;
+    }
+    if (!sniffed)
+        push(config.route.rules, { action: "sniff", inbound: tags });
+
+    let seen_open = {};
+    let pending = [];
+    for (let rule in array_or_empty(config.route.rules)) {
+        if (type(rule) != "object")
+            continue;
+        let action = as_string(rule.action);
+        if (action != "route" && action != "reject" && action != "resolve")
+            continue;
+        if (!home_mentions_tproxy(rule) || home_is_fakeip_sink(rule))
+            continue;
+        let matchers = {};
+        home_collect_matchers(rule, matchers);
+        if (length(keys(matchers)) == 0)
+            continue;
+        let key = sprintf("%J", matchers);
+        let sourced = home_rule_sourced(rule);
+        if (!sourced)
+            seen_open[key] = true;
+        push(pending, { rule: rule, sourced: sourced, key: key });
+    }
+    let seen_copied = {};
+    for (let item in pending) {
+        if (item.sourced && (seen_open[item.key] || seen_copied[item.key]))
+            continue;
+        let copy = home_clone(item.rule);
+        if (type(copy) != "object")
+            continue;
+        home_rewrite_inbound(copy, tags);
+        if (as_string(copy.type) == "logical" && length(array_or_empty(copy.rules)) == 0)
+            continue;
+        push(config.route.rules, copy);
+        seen_copied[item.key] = true;
+    }
+    push(config.route.rules, {
+        action: "route",
+        inbound: tags,
+        outbound: runtime_constants.DIRECT_OUTBOUND_TAG
+    });
+}
+
 function add_router_traffic_redirect(config, settings) {
     if (engine.is_xray_primary())
         return;
@@ -7147,6 +7343,8 @@ function replay_egress_stamps(config) {
 function add_outbound_for_section(config, section, taken, sections) {
     let action = option(section, "action", "");
     let section_name = section[".name"];
+    if (action == "home_access")
+        return;
     if (!valid_section_name(section_name))
         runtime_generate_unsupported("section name is not safe for sing-box config generation");
     let unsupported_matcher = unsupported_matcher_key(section);
@@ -7207,7 +7405,10 @@ function reserve_section_outbound_tags(sections, taken) {
 }
 
 function add_route_for_section(config, section) {
-    if (option(section, "action", "") == "dns")
+    let action = option(section, "action", "");
+    if (action == "home_access")
+        return;
+    if (action == "dns")
         add_dns_action_rules_for_section(config, section);
     else
         add_combined_route_for_section(config, section);
@@ -7525,6 +7726,7 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
     strip_redirect_inbound_network(config);
     add_singbox_section_pins(config, sections);
     replay_egress_stamps(config);
+    add_home_phone_plane(config, sections);
     if (!write_json_file(output_path, config)) {
         warn("failed to write ", output_path, "\n");
         exit(1);

@@ -673,6 +673,32 @@ grep -Fq '"no_grpc_header": true' "$spider_roundtrip/split.json" \
 grep -Fq '"h2"' "$spider_roundtrip/split.json" \
   || fail "splithttp share link did not get the xhttp ALPN"
 
+ucode "$FORKOP_LIB/subscription/parser.uc" share-link-outbound \
+  'vless://11111111-1111-1111-1111-111111111111@ex.com:443?security=tls&type=xhttp&path=%2Fxh&mode=stream-one&extra=%7B%22h2Params%22%3A%7B%22priority%22%3A%22u%3D1%22%7D%7D#h2' \
+  h2 >"$spider_roundtrip/h2.json" \
+  || fail "xhttp share link with h2Params failed to parse"
+grep -Fq '"__h2_params"' "$spider_roundtrip/h2.json" \
+  || fail "xhttp share link dropped h2Params"
+grep -Fq '"priority": "u=1"' "$spider_roundtrip/h2.json" \
+  || fail "xhttp share link dropped the h2Params body"
+cat >"$spider_roundtrip/h2xray.uc" <<'EOF'
+#!/usr/bin/env ucode
+let parser = require("subscription.parser");
+let outbound = require("xray.outbound");
+let link = "vless://11111111-1111-1111-1111-111111111111@ex.com:443?security=tls&type=xhttp&path=%2Fxh&mode=stream-one&extra=%7B%22h2Params%22%3A%7B%22priority%22%3A%22u%3D1%22%7D%7D#h2";
+let ir = parser.parse_share_link(link);
+let config = outbound.convert_ir(ir, "h2");
+print(sprintf("%J\n", config));
+EOF
+ucode -L "$FORKOP_LIB" "$spider_roundtrip/h2xray.uc" >"$spider_roundtrip/h2xray.json" \
+  || fail "xhttp share link failed to become an Xray outbound"
+grep -Fq '"h2Params"' "$spider_roundtrip/h2xray.json" \
+  || fail "Xray outbound dropped h2Params from the share link"
+grep -Fq '"priority": "u=1"' "$spider_roundtrip/h2xray.json" \
+  || fail "Xray outbound dropped the h2Params body"
+grep -Fq '"__h2_params"' "$spider_roundtrip/h2xray.json" \
+  && fail "Xray outbound kept the internal h2Params name"
+
 cat >"$spider_roundtrip/splithttp.json" <<'JSON'
 {
   "outbounds": [{
@@ -691,7 +717,7 @@ cat >"$spider_roundtrip/splithttp.json" <<'JSON'
         "path": "/xh",
         "host": "h.example",
         "mode": "packet-up",
-        "extra": { "xPaddingBytes": "200-300", "noGRPCHeader": true }
+        "extra": { "xPaddingBytes": "200-300", "noGRPCHeader": true, "h2Params": { "priority": "u=1" } }
       }
     }
   }]
@@ -711,6 +737,10 @@ grep -Fq '"x_padding_bytes": "200-300"' "$spider_roundtrip/splithttp-out.json" \
   || fail "native XHTTP extra xPaddingBytes was replaced by the default"
 grep -Fq '"no_grpc_header": true' "$spider_roundtrip/splithttp-out.json" \
   || fail "native XHTTP extra noGRPCHeader was replaced by the default"
+grep -Fq '"__h2_params"' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native XHTTP JSON dropped h2Params"
+grep -Fq '"priority": "u=1"' "$spider_roundtrip/splithttp-out.json" \
+  || fail "native XHTTP JSON dropped the h2Params body"
 
 mkdir -p "$spider_roundtrip/bin"
 cat >"$spider_roundtrip/bin/sing-box" <<'EOF'
@@ -729,7 +759,7 @@ cat >"$spider_roundtrip/manual.json" <<'JSON'
       "enabled": "1",
       "action": "connection",
       "selector_proxy_links": [
-        "vless://11111111-1111-1111-1111-111111111111@ex.com:443?encryption=none&security=tls&sni=ex.com&type=splithttp&path=%2Fxh&mode=stream-up&extra=%7B%22xPaddingBytes%22%3A%22200-300%22%2C%22noGRPCHeader%22%3Atrue%7D#manual"
+        "vless://11111111-1111-1111-1111-111111111111@ex.com:443?encryption=none&security=tls&sni=ex.com&type=splithttp&path=%2Fxh&mode=stream-up&extra=%7B%22xPaddingBytes%22%3A%22200-300%22%2C%22noGRPCHeader%22%3Atrue%2C%22h2Params%22%3A%7B%22priority%22%3A%22u%3D1%22%7D%7D#manual"
       ]
     }
   ]
@@ -749,5 +779,9 @@ grep -Fq '"x_padding_bytes": "200-300"' "$spider_roundtrip/manual-out.json" \
   || fail "manual sing-box link ignored extra xPaddingBytes"
 grep -Fq '"no_grpc_header": true' "$spider_roundtrip/manual-out.json" \
   || fail "manual sing-box link ignored extra noGRPCHeader"
+grep -Fq 'h2Params' "$spider_roundtrip/manual-out.json" \
+  && fail "sing-box config must not receive Xray h2Params"
+grep -Fq '__h2_params' "$spider_roundtrip/manual-out.json" \
+  && fail "sing-box config must not keep the internal h2Params field"
 
 printf 'xray dual-core checks passed\n'

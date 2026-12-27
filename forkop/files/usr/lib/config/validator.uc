@@ -921,7 +921,7 @@ function rule_action(section) {
 }
 
 function rule_action_supported(action) {
-    return contains([ "connection", "proxy", "outbound", "vpn", "bypass", "block", "dns", "zapret", "zapret2", "byedpi" ], as_string(action));
+    return contains([ "connection", "proxy", "outbound", "vpn", "bypass", "block", "dns", "zapret", "zapret2", "byedpi", "home_access" ], as_string(action));
 }
 
 function server_routing_section_action_supported(action) {
@@ -1683,6 +1683,69 @@ function validate_speed_limit(section) {
         fail_validation("Rule '" + name + "' has invalid speed limit place '" + place + "'. Use ingress or egress. Aborted.");
 }
 
+function home_access_domain_valid(value) {
+    value = trim(as_string(value));
+    if (value == "" || length(value) > 253 || index(value, "..") >= 0)
+        return false;
+    let labels = split(value, ".");
+    if (length(labels) < 1)
+        return false;
+    for (let label in labels) {
+        let n = length(label);
+        if (n < 1 || n > 63)
+            return false;
+        if (substr(label, 0, 1) == "-" || substr(label, n - 1, 1) == "-")
+            return false;
+        if (match(label, /^[A-Za-z0-9-]+$/) == null)
+            return false;
+    }
+    return true;
+}
+
+function home_access_link_secure(link) {
+    link = lower_text(link);
+    if (index(link, "security=tls") >= 0 || index(link, "security=reality") >= 0)
+        return true;
+    if (index(link, "security%3dtls") >= 0 || index(link, "security%3dreality") >= 0)
+        return true;
+    if (index(link, "encryption=") >= 0 && index(link, "encryption=none") < 0)
+        return true;
+    if (index(link, "encryption%3d") >= 0 && index(link, "encryption%3dnone") < 0)
+        return true;
+    return false;
+}
+
+function validate_home_access(section, sections, context) {
+    let name = section_name(section);
+    if (!context.xray_installed)
+        fail_validation("Home access '" + name + "' needs Xray. Install it from Components. Aborted.");
+    let link = trim(option(section, "home_access_link", ""));
+    if (link == "")
+        return;
+    if (lower_text(substr(link, 0, 8)) != "vless://")
+        fail_validation("Home access '" + name + "' needs one vless:// link for the router. Aborted.");
+    if (!home_access_link_secure(link))
+        fail_validation("Home access '" + name + "' needs TLS or Reality. A plain VLESS link cannot hold the channel. Aborted.");
+    let domain = trim(option(section, "home_access_domain", ""));
+    if (!home_access_domain_valid(domain))
+        fail_validation("Home access '" + name + "' needs a channel name like home.lan. Aborted.");
+    let exit_mode = lower_text(trim(option(section, "home_access_exit", "all")));
+    if (exit_mode != "" && exit_mode != "lan" && exit_mode != "all")
+        fail_validation("Home access '" + name + "' has invalid exit '" + exit_mode + "'. Use lan or all. Aborted.");
+    let domain_key = lower_text(domain);
+    for (let other in sections) {
+        other = object_or_empty(other);
+        if (!section_enabled(other))
+            continue;
+        if (section_name(other) == name)
+            continue;
+        if (rule_action(other) != "home_access")
+            continue;
+        if (lower_text(trim(option(other, "home_access_domain", ""))) == domain_key)
+            fail_validation("Home access '" + name + "' uses the same channel name as '" + section_name(other) + "'. Aborted.");
+    }
+}
+
 function validate_rule(section, sections, context) {
     validate_speed_limit(section);
     if (!section_enabled(section))
@@ -1694,6 +1757,11 @@ function validate_rule(section, sections, context) {
         fail_validation("Enabled rule '" + name + "' has no action. Aborted.");
     if (!rule_action_supported(action))
         fail_validation("Enabled rule '" + name + "' uses unsupported action '" + action + "'. Aborted.");
+
+    if (action == "home_access") {
+        validate_home_access(section, sections, context);
+        return;
+    }
 
     if (action != "dns")
         for (let value in list_option(section, "ports"))

@@ -636,6 +636,55 @@ function nft_add_issued_fakeip6_marks(table, chain, fakeip_mark, prefix) {
     return nft_add_rule(table, chain, tcp) && nft_add_rule(table, chain, udp);
 }
 
+function nft_home_internet_enabled() {
+    if (!uci_core.available())
+        return false;
+    for (let section in uci_core.section_objects(CONFIG_NAME, "section")) {
+        section = object_or_empty(section);
+        let enabled = section.enabled == null ? "1" : as_string(section.enabled);
+        if (enabled == "0" || as_string(section.action || "") != "home_access")
+            continue;
+        if (lc(trim(as_string(section.home_access_exit || "all"))) == "all")
+            return true;
+    }
+    return false;
+}
+
+// Phone internet dials with mark 0x80. Redirect only that socket to the home
+// inbound. Xray listens when it is the main engine. sing-box listens otherwise.
+// The shared tproxy port never sees it. Defined above its callers: ucode binds
+// names at definition.
+function nft_install_home_sniff_tproxy(table, fakeip_mark, tproxy6_address) {
+    if (!nft_home_internet_enabled())
+        return true;
+    table = as_string(table);
+    let port = as_string(xray_constants.XRAY_HOME_TPROXY_PORT);
+    let mark = "0x00000080";
+    if (!nft_insert_rule(table, "mangle_output", [
+        "meta", "mark", "&", mark, "==", mark, "counter", "return"
+    ]))
+        log_debug("Xray home divert mark return skipped");
+    if (!run_args_quiet([ "nft", "flush", "chain", "inet", table, "home_divert" ])) {
+        if (!nft_create_chain(table, "home_divert", "{ type nat hook output priority -105; policy accept; }")) {
+            log_info("Home divert :" + port + " was not installed");
+            return true;
+        }
+    }
+    let ok = nft_add_rule(table, "home_divert", [
+            "meta", "mark", "&", mark, "==", mark, "meta", "l4proto", "tcp",
+            "counter", "redirect", "to", ":" + port
+        ]) &&
+        nft_add_rule(table, "home_divert", [
+            "meta", "mark", "&", mark, "==", mark, "meta", "l4proto", "udp",
+            "counter", "redirect", "to", ":" + port
+        ]);
+    if (ok)
+        log_info("Home divert :" + port + " mark " + mark);
+    else
+        log_info("Home divert :" + port + " was not installed");
+    return true;
+}
+
 function nft_install_xray_fakeip_tproxy(table, interface_set, fakeip_range, fakeip6_range, tproxy6_address, fakeip_mark) {
     if (!engine.is_xray_primary())
         return true;
@@ -2483,6 +2532,7 @@ function nft_create_full_runtime_from_uci(rt_table, table, localv4_set, common_s
         log_debug("nftables output TPROXY rules skipped");
     device_route.install_from_file();
     nft_install_egress_limits(table, outbound_mark, zapret_route_mark_base, zapret2_route_mark_base);
+    nft_install_home_sniff_tproxy(table, fakeip_mark, tproxy6_address);
     return true;
 }
 
@@ -2532,6 +2582,9 @@ function nft_enable_router_output_intercept(table, localv4_set, outbound_mark, e
     if (arg_bool(exclude_ntp) && !nft_add_rule(table, "output_redirect", [ "udp", "dport", "123", "return" ]))
         return false;
     if (outbound_mark != "" && !nft_add_rule(table, "output_redirect", [ "meta", "mark", "&", outbound_mark, "==", outbound_mark, "return" ]))
+        return false;
+    let tproxy_mark = as_string(constants.NFT_FAKEIP_MARK || "0x04000000");
+    if (tproxy_mark != "" && !nft_add_rule(table, "output_redirect", [ "meta", "mark", "&", tproxy_mark, "==", tproxy_mark, "return" ]))
         return false;
     if (!nft_add_rule(table, "output_redirect", [ "meta", "mark", "&", byedpi_egress_mark(), "==", byedpi_egress_mark(), "counter", "return" ]))
         return false;

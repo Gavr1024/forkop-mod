@@ -107,6 +107,8 @@ function add_xhttp_extra_query(params, transport) {
         if (length(keys(xmux)) > 0)
             extra.xmux = xmux;
     }
+    if (type(transport.__h2_params) == "object" && length(keys(transport.__h2_params)) > 0)
+        extra.h2Params = transport.__h2_params;
 
     if (length(keys(extra)) > 0)
         add_query(params, "extra", sprintf("%J", extra));

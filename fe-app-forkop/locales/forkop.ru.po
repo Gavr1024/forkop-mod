@@ -467,8 +467,8 @@ msgstr "Укажите число от 1 до 128"
 msgid "XUDP"
 msgstr "XUDP"
 
-msgid "Carry UDP inside the same channel."
-msgstr "Передавать UDP в том же канале."
+msgid "Carry UDP inside the same channel. On Xray newer than 26.11.9, turning this off does not send UDP around Mux. Turn Mux off for separate UDP."
+msgstr "Передавать UDP в том же канале. На Xray новее 26.11.9 снятая галочка не выводит UDP из мультиплексора. Отдельный UDP — только с выключенным Mux."
 
 msgid "UDP/443 through Mux"
 msgstr "UDP/443 через Mux"
@@ -4781,4 +4781,169 @@ msgstr "Удалить этот список?"
 msgid "Lists you created on the information panel. Tick the ones this section should use."
 msgstr "Списки, которые вы создали на информационной панели. Отметьте те, что нужны этой секции."
 
+msgid "Home access"
+msgstr "Доступ домой"
 
+msgid "VLESS link for the router"
+msgstr "Ссылка VLESS для роутера"
+
+msgid "The router connects to the VPS with this link and holds the reverse channel. Vision is not supported. The VPS itself is configured separately."
+msgstr "Роутер сам подключается к VPS по этой ссылке и держит обратный канал. Vision не подходит. Сам VPS пакет не настраивает."
+
+msgid "Channel name"
+msgstr "Имя канала"
+
+msgid "Same name as on the VPS portal, for example home.lan."
+msgstr "То же имя, что на портале VPS, например home.lan."
+
+msgid "Where phone traffic goes"
+msgstr "Куда выходит трафик с телефона"
+
+msgid "Only home addresses"
+msgstr "Только домашние адреса"
+
+msgid "Home addresses and the internet"
+msgstr "Домашние адреса и интернет"
+
+msgid "Xray is not running"
+msgstr "Xray не запущен"
+
+msgid "The channel is not in the Xray config"
+msgstr "Канала нет в конфиге Xray"
+
+msgid "The channel is up"
+msgstr "Канал поднят"
+
+msgid "Up"
+msgstr "Поднят"
+
+msgid "Waiting for the VPS"
+msgstr "Ждёт VPS"
+
+msgid "Home access status is unavailable"
+msgstr "Статус доступа домой недоступен"
+
+msgid "Add home access"
+msgstr "Добавить доступ домой"
+
+msgid "The router connects to the VPS and holds the reverse channel. This is not a routing rule, and its place in the list does not matter."
+msgstr "Роутер сам подключается к VPS и держит обратный канал. Это не правило маршрута, место в списке ни на что не влияет."
+
+msgid "Not part of the section order. The router holds a channel to the VPS."
+msgstr "Не входит в порядок секций. Роутер держит канал до VPS."
+
+msgid "The router's channel to the VPS goes through the selected section. The phone still connects to the VPS. Works through a tunnel: OpenConnect, WireGuard, WARP, MASQUE. Does not work through a proxy: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC."
+msgstr "Канал роутера до VPS идёт через выбранную секцию. Телефон по-прежнему подключается к VPS. Работает через туннель: OpenConnect, WireGuard, WARP, MASQUE. Не работает через прокси: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC."
+
+msgid "The router holds a channel to the VPS. This is not a routing rule. On the VPS, create two VLESS connections: the router one needs an empty Flow. Open a section to copy the VPS rules, or copy forkop-3xui-home.sh from the sources, next to install.sh to the VPS and run it there."
+msgstr "Роутер держит канал до VPS. Это не правило маршрута. На VPS создайте два подключения VLESS: у подключения роутера Flow пустой. Откройте секцию, чтобы скопировать правила для VPS, или скопируйте forkop-3xui-home.sh из исходников, рядом с install.sh на VPS и запустите его там."
+
+msgid "On the VPS"
+msgstr "На VPS"
+
+msgid "Create two VLESS connections. The router one must use TLS or Reality and an empty Flow. The phone one is an ordinary VLESS connection. Use the same channel name here and on the VPS. Paste the router link above and the phone link into the phone. Easier: copy forkop-3xui-home.sh from the sources, next to install.sh to the VPS and run it there. It asks for the panel login and prints both links. It does not change 3x-ui 3.12 or Xray 26.11 and newer."
+msgstr "Создайте два подключения VLESS. У подключения роутера должны быть TLS или Reality и пустой Flow. Подключение телефона — обычный VLESS. Имя канала здесь и на VPS одно и то же. Ссылку роутера вставьте выше, ссылку телефона — в телефон. Проще: скопируйте forkop-3xui-home.sh из исходников, рядом с install.sh на VPS и запустите его там. Он спросит вход в панель и напечатает обе ссылки. 3x-ui 3.12 и Xray 26.11 и новее он не меняет."
+
+msgid "Enter a channel name first, for example home.lan."
+msgstr "Сначала введите имя канала, например home.lan."
+
+msgid "VPS rules"
+msgstr "Правила для VPS"
+
+msgid "Do not replace the whole Xray config. Add the portal to reverse.portals, and put the two rules at the top of routing.rules. Replace ROUTER-TAG and PHONE-TAG with the tags of the two connections. Do not paste this into 3x-ui 3.12 or Xray 26.11 and newer: that Xray no longer starts with this block. The script forkop-3xui-home.sh from the sources, next to install.sh checks the version and refuses instead."
+msgstr "Не заменяйте весь конфиг Xray. Портал добавьте в reverse.portals, а два правила поставьте в начало routing.rules. ROUTER-TAG и PHONE-TAG замените на метки двух подключений. Не вставляйте это в 3x-ui 3.12 или Xray 26.11 и новее: такой Xray с этим блоком не запустится. Скрипт forkop-3xui-home.sh из исходников, рядом с install.sh проверяет версию и отказывается сам."
+msgid "The router holds a channel to the VPS. This is not a routing rule. Choose 3x-ui, sign in to the panel, and the router creates both connections. The phone link and its QR appear in the section. Works only with Xray."
+msgstr "Роутер держит канал до VPS. Это не правило маршрута. Выберите 3x-ui, войдите в панель, и роутер сам создаст оба подключения. Ссылка телефона и её QR появятся в секции. Работает только с Xray."
+
+msgid "Create two VLESS connections. On the router client set the reverse tag to the channel name. The phone connection is an ordinary VLESS client, and its traffic is sent to that tag. Paste the router link above and the phone link into the phone. Vision is allowed. Easier: copy forkop-3xui-home.sh from the sources, next to install.sh to the VPS and run it there. It asks for the panel login and prints both links."
+msgstr "Создайте два подключения VLESS. У клиента роутера поставьте метку reverse, равную имени канала. Подключение телефона — обычный клиент VLESS, его трафик направляется на эту метку. Ссылку роутера вставьте выше, ссылку телефона — в телефон. Vision можно. Проще: скопируйте forkop-3xui-home.sh из исходников, рядом с install.sh на VPS и запустите его там. Он спросит вход в панель и напечатает обе ссылки."
+
+msgid "The router connects to the VPS with this link and holds the reverse channel. Vision is allowed. On the VPS, set the channel name as the reverse tag of this client."
+msgstr "Роутер подключается к VPS по этой ссылке и держит обратный канал. Vision можно. На VPS укажите имя канала как метку reverse этого клиента."
+
+msgid "The reverse tag. Use the same name on the router client in 3x-ui, for example home.lan."
+msgstr "Метка reverse. То же имя поставьте клиенту роутера в 3x-ui, например home.lan."
+
+msgid "Do not replace the whole Xray config, and do not add the old reverse block. Put the first object on the router client as its reverse tag. Put the rule at the top of routing.rules and replace PHONE-TAG with the phone connection tag. A freedom outbound must stay in the config so this tag is not the default route. The script forkop-3xui-home.sh from the sources, next to install.sh does this on the VPS."
+msgstr "Не заменяйте весь конфиг Xray и не добавляйте старый блок reverse. Первый объект поставьте клиенту роутера как метку reverse. Правило поставьте в начало routing.rules и замените PHONE-TAG на метку подключения телефона. Исходящее freedom должно остаться в конфиге, чтобы эта метка не стала маршрутом по умолчанию. Скрипт forkop-3xui-home.sh из исходников, рядом с install.sh делает это на VPS."
+
+msgid "Panel address"
+msgstr "Адрес панели"
+
+msgid "Where the links come from"
+msgstr "Откуда ссылки"
+
+msgid "3x-ui configures the panel. VLESS is for links you already have, from a panel you set up yourself or with a script."
+msgstr "3x-ui настраивает панель сама. VLESS — вставьте свои ссылки, если панель уже настроена вручную или скриптом."
+
+msgid "The same address as in the browser, including the secret path."
+msgstr "Тот же адрес, что в браузере, вместе с секретным путём."
+
+msgid "Panel username"
+msgstr "Имя пользователя панели"
+
+msgid "Panel password"
+msgstr "Пароль панели"
+
+msgid "Authenticator code"
+msgstr "Код из приложения"
+
+msgid "Only if the panel asks for a second factor."
+msgstr "Только если панель просит второй фактор."
+
+msgid "Reality domain"
+msgstr "Домен Reality"
+
+msgid "The target site. Its certificate supplies the SNI list."
+msgstr "Сайт-маскировка. Список SNI берётся из его сертификата."
+
+msgid "VPS port for the router"
+msgstr "Порт VPS для роутера"
+
+msgid "VPS port for the phone"
+msgstr "Порт VPS для телефона"
+
+msgid "Address in the links"
+msgstr "Адрес в ссылках"
+
+msgid "IP address or domain clients use to reach the VPS. Empty uses the panel address."
+msgstr "IP-адрес или домен, по которому клиенты открывают VPS. Пусто — берётся адрес панели."
+
+msgid "The reverse tag, for example home.lan."
+msgstr "Метка reverse, например home.lan."
+
+msgid "Configure the panel"
+msgstr "Настроить панель"
+
+msgid "Could not configure the panel"
+msgstr "Не удалось настроить панель"
+
+msgid "Panel configured"
+msgstr "Панель настроена"
+
+msgid "The router keeps the reverse channel with this link. With 3x-ui the button fills it in. With VLESS, paste the link from your panel."
+msgstr "Этой ссылкой роутер держит обратный канал. При 3x-ui её ставит кнопка. При VLESS вставьте ссылку из своей панели."
+
+msgid "Phone link"
+msgstr "Ссылка телефона"
+
+msgid "Optional. The router does not use this link. It is only shown as a QR code. With 3x-ui the button fills it in, and a click copies it. With VLESS, paste the link if you want the QR."
+msgstr "Необязательно. Роутер эту ссылку не использует, она только для QR. При 3x-ui её ставит кнопка, нажатие копирует. При VLESS вставьте ссылку, если нужен QR."
+
+msgid "Click to copy"
+msgstr "Нажмите, чтобы скопировать"
+
+msgid "Phone QR"
+msgstr "QR телефона"
+
+msgid "This link is too long for a QR code. Copy the phone link above."
+msgstr "Ссылка слишком длинная для QR. Скопируйте ссылку телефона выше."
+
+msgid "Panel"
+msgstr "Панель"
+
+msgid "The router uses this choice. The 3x-ui button writes it on the VPS too. With your own VLESS links, set the same routing on the VPS."
+msgstr "Роутер использует этот выбор. Кнопка 3x-ui записывает его и на VPS. Если ссылки свои, ту же маршрутизацию нужно поставить на VPS самим."
+
+msgid "The QR omits the post-quantum key. Use the phone link above for the full key."
+msgstr "В QR нет постквантового ключа. Полный ключ — в ссылке телефона выше."

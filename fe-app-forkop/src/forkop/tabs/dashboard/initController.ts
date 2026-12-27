@@ -1612,8 +1612,8 @@ async function renderSectionsWidget() {
     });
   }
 
-  const renderedWidgets = sectionsWidget.data.map((section) =>
-    renderSections({
+  function renderDashboardSection(section: (typeof sectionsWidget.data)[number]) {
+    return renderSections({
       loading: sectionsWidget.loading,
       failed: sectionsWidget.failed,
       section,
@@ -1662,8 +1662,29 @@ async function renderSectionsWidget() {
       onUpdateSubscription: (section) => {
         void handleUpdateSubscription(section);
       },
-    }),
-  );
+    });
+  }
+
+  const chainSections = [];
+  const homeSections = [];
+  for (const section of sectionsWidget.data) {
+    if (section && section.action === 'home_access') homeSections.push(section);
+    else chainSections.push(section);
+  }
+  const renderedWidgets = chainSections.map(renderDashboardSection);
+  if (homeSections.length) {
+    renderedWidgets.push(
+      E('div', { class: 'fkp_dashboard-page__home-access' }, [
+        E('div', { class: 'fkp_dashboard-page__home-access__title' }, _('Home access')),
+        E(
+          'div',
+          { class: 'fkp_dashboard-page__home-access__note' },
+          _('Not part of the section order. The router holds a channel to the VPS.'),
+        ),
+        ...homeSections.map(renderDashboardSection),
+      ]),
+    );
+  }
 
   return preserveScrollForPage(() => {
     container.replaceChildren(...renderedWidgets);
